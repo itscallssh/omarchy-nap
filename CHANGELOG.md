@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.10
+
+- The CLI strips control characters from app names, titles and reasons and bounds their length in `nap status` and `nap proof`.
+
 ## 1.4.9
 
 - `nap proof` no longer reads "not frozen" when its last reading lands mid-breath.

@@ -104,6 +104,14 @@ def go(target):
     return 1
 
 
+def plain(text, limit):
+    """App names, titles and reasons come from the apps themselves, so strip
+    control characters (escape sequences included) and bound the length
+    before they reach the terminal."""
+    text = "".join(ch if ch.isprintable() else " " for ch in str(text or ""))
+    return text[:limit]
+
+
 def fmt_duration(seconds):
     seconds = int(seconds or 0)
     if seconds < 60:
@@ -143,16 +151,16 @@ def status(as_json):
         elif app["status"] == "waiting":
             what = "naps in %s" % fmt_duration(max(0, app.get("napAt", now) - now))
         elif app["status"] == "held":
-            what = "awake: %s" % app["reason"]
+            what = "awake: %s" % plain(app.get("reason"), 40)
         else:
             what = "on screen"
-        label = app["name"]
+        label = plain(app.get("name"), 22)
         if app.get("instances", 1) > 1:
             label += "#%d" % app.get("instance", 1)
         where = ""
         if app.get("workspaces"):
-            where = "@" + ",".join(app["workspaces"][:4])
-        title = app.get("title") or ""
+            where = "@" + ",".join(plain(w, 4) for w in app["workspaces"][:4])
+        title = plain(app.get("title"), 40)
         print("  %-22s %-8s %-24s %s" % (label[:22], where[:8], what, title[:40]))
     return 0
 
@@ -366,7 +374,7 @@ def proof(seconds=10):
         events = _cg_read(cg, "cgroup.events") or ""
         frozen = "yes" if "frozen 1" in events else "no"
         used = "-" if before is None or after is None else "%d ms" % ((after - before) // 1000)
-        label = app["name"] + ("#%d" % app["instance"] if app.get("instances", 1) > 1 else "")
+        label = plain(app.get("name"), 20) + ("#%d" % app["instance"] if app.get("instances", 1) > 1 else "")
         # A napping app breathes (a short thaw every few seconds so Hyprland
         # doesn't call it unresponsive), so a little CPU is expected. More than
         # 1% of the window means it isn't really napping.
