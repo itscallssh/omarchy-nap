@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.9
+
+- `nap proof` no longer reads "not frozen" when its last reading lands mid-breath.
+
 ## 1.4.8
 
 - `nap proof` allows a napping app's breaths (under 1% of the window) and marks them.

@@ -355,6 +355,12 @@ def proof(seconds=10):
     time.sleep(seconds)
     bad = 0
     print("%-24s %-9s %-7s %s" % ("app", "status", "frozen", "CPU used in %d s" % seconds))
+    # The last reading can land in the middle of a breath (a 250 ms thaw),
+    # so give each napping app a moment to fall back asleep first.
+    deadline = time.time() + 3
+    while time.time() < deadline and any(
+            r[0]["status"] == "napping" and "frozen 1" not in (_cg_read(r[1], "cgroup.events") or "") for r in rows):
+        time.sleep(0.05)
     for app, cg, before in rows:
         after = _cpu_usec(cg)
         events = _cg_read(cg, "cgroup.events") or ""
