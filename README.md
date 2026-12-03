@@ -144,7 +144,7 @@ omarchy plugin remove io.github.itscallssh.nap
 
 ```bash
 tests/run.sh                         # unit tests
-NAP_TEST_CGROUP=1 tests/run.sh       # plus the real-freezer tests (use a VM: they need sudo to lay out an app.slice)
+NAP_TEST_CGROUP=1 tests/run.sh       # plus the real-freezer tests (use a VM: they need root to lay out an app.slice)
 node tests/model.test.js             # the panel's model
 OMARCHY_PATH=~/.local/share/omarchy tools/look.sh tests/fixtures/busy.json /tmp/nap.png tokyo-night en
 ```
