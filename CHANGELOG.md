@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.2 (2026-12-03)
+
+Second round of recovery fixes from the marketplace review.
+
+- Every freeze and thaw is bound to the cgroup whose identity was checked. napd opens the cgroup directory once, checks the open handle's inode, and writes `cgroup.freeze` through that same handle (`openat`). A unit recreated at the same path between the check and the write can't receive it: the write lands on the old instance, or fails if it is gone. Breathing uses the same path.
+- A safe upgrade path for records from 1.4.0 and earlier, which name only a path. Such a cgroup is thawed only when it exists, is frozen, and was created no later than the record was last written; anything newer is left alone. A legacy line that won't thaw yet is kept with its original age, survives later rewrites of the record, and is retried by the running daemon, on stop and on start.
+- New `nap recover` runs the same recovery by hand while the service is stopped. The README has an "Updating" section.
+- `nap go` only passes a well-formed window address to Hyprland.
+- The panel guards text bindings against missing values (font, numbers, habits), the likely source of a `Cannot assign [undefined] to QString` warning.
+- Tests: a race test for recreation mid-write, and legacy-record tests in `tests/test_recovery.py`.
+
 ## 1.4.1 (2026-12-03)
 
 Recovery fixes from the marketplace review.

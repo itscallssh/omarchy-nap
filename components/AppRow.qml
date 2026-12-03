@@ -47,8 +47,8 @@ CursorSurface {
     var names = []
     if (entry && entry.icon) names.push(entry.icon)
     names.push(klass, klass.toLowerCase())
-    for (var i = 0; i < names.length; i++) {
-      var path = Quickshell.iconPath(names[i], true)
+    for (let i = 0; i < names.length; i++) {
+      let path = Quickshell.iconPath(names[i], true)
       if (path && path.length > 0) return path
     }
     return ""
@@ -100,8 +100,8 @@ CursorSurface {
         if (progress > 0) {
           ctx.strokeStyle = fill
           ctx.beginPath()
-          var start = -Math.PI / 2
-          var end = start + Math.PI * 2 * Math.min(1, progress) * (LayoutMirroring.enabled ? -1 : 1)
+          let start = -Math.PI / 2
+          let end = start + Math.PI * 2 * Math.min(1, progress) * (LayoutMirroring.enabled ? -1 : 1)
           ctx.arc(cx, cy, r, start, end, LayoutMirroring.enabled)
           ctx.stroke()
         }

@@ -17,7 +17,7 @@ Item {
   signal picked(string value)
 
   readonly property int currentIndex: {
-    for (var i = 0; i < tabs.length; i++) if (tabs[i].value === current) return i
+    for (let i = 0; i < tabs.length; i++) if (tabs[i].value === current) return i
     return 0
   }
   readonly property real slotWidth: tabs.length > 0 ? (width - pad * 2) / tabs.length : width

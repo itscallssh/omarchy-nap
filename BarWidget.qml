@@ -25,9 +25,9 @@ Panel {
   readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || ""
   readonly property string statePath: runtimeDir ? runtimeDir + "/omarchy-nap/state.json" : ""
 
-  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color fg: bar && bar.foreground ? bar.foreground : Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
-  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property string fontFamily: bar && bar.fontFamily ? String(bar.fontFamily) : (Style.font.family || "")
 
   property var napState: ({ running: false })
   property real nowSec: Date.now() / 1000
@@ -47,7 +47,10 @@ Panel {
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  function fmt(n) { return Commons.I18n.formatNumber(n) }
+  function fmt(n) {
+    var s = Commons.I18n.formatNumber(n)
+    return s === undefined || s === null ? String(n) : String(s)
+  }
   // %1, %2... without QString::arg's complaint about unused arguments.
   function fill(template, values) {
     return String(template).replace(/%(\d)/g, function(m, d) {
@@ -81,10 +84,10 @@ Panel {
     if (!app) return ""
     if (app.status === "napping") return fill(strings.t("row.napping"), [dur(nowSec - app.nappedSince)])
     if (app.status === "waiting") {
-      var wait = app.waitSeconds > 0 ? app.waitSeconds : (napState.napAfterMinutes || 5) * 60
-      var hidden = Math.max(0, wait - Math.max(0, app.napAt - nowSec))
-      var line = fill(strings.t("row.offScreen"), [dur(hidden)])
-      var why = factorText(app)
+      let wait = app.waitSeconds > 0 ? app.waitSeconds : (napState.napAfterMinutes || 5) * 60
+      let hidden = Math.max(0, wait - Math.max(0, app.napAt - nowSec))
+      let line = fill(strings.t("row.offScreen"), [dur(hidden)])
+      let why = factorText(app)
       return why ? fill(strings.t("row.because"), [line, why]) : line
     }
     if (app.never) return strings.t("reason.never")
@@ -144,12 +147,12 @@ Panel {
   readonly property string chartReadout: {
     var hours = napState.hours || []
     if (chartHover >= 0 && chartHover < hours.length) {
-      var start = Model.hourStart(chartHover, nowSec)
-      var time = Qt.formatTime(start, Qt.locale(Commons.I18n.formatLocale).timeFormat(Locale.ShortFormat))
+      let start = Model.hourStart(chartHover, nowSec)
+      let time = Qt.formatTime(start, Qt.locale(Commons.I18n.formatLocale).timeFormat(Locale.ShortFormat))
       return fill(strings.t("chart.hover"), [time, dur(hours[chartHover])])
     }
     var peak = 0
-    for (var i = 0; i < hours.length; i++) peak = Math.max(peak, hours[i])
+    for (let i = 0; i < hours.length; i++) peak = Math.max(peak, hours[i])
     return peak > 0 ? fill(strings.t("chart.peak"), [dur(peak)]) : ""
   }
 
@@ -169,14 +172,14 @@ Panel {
     if (!napState.smart || mode === "off" || mode === "paused" || mode === "stopped") return out
     var p = napState.power || {}
     if (p.onBattery) {
-      var low = p.percent >= 0 && p.percent <= 20
+      let low = p.percent >= 0 && p.percent <= 20
       out.push({ icon: factorIcons[low ? "lowBattery" : "battery"],
                  text: fill(strings.t(low ? "cond.lowBattery" : "cond.battery"), [fmt(Math.max(0, p.percent))]),
                  warn: low })
     }
     if (napState.focus) out.push({ icon: factorIcons.focus, text: strings.t("cond.focus"), warn: false })
     var learned = 0
-    for (var i = 0; i < (napState.habits || []).length; i++) if (napState.habits[i].factors.length > 0) learned++
+    for (let i = 0; i < (napState.habits || []).length; i++) if ((napState.habits[i].factors || []).length > 0) learned++
     if (learned > 0) out.push({ icon: "\u{F0674}", text: fill(strings.tn("cond.learned", learned), [fmt(learned)]), warn: false })
     return out
   }
@@ -279,7 +282,7 @@ Panel {
   }
 
   function targetIndex(kind, key) {
-    for (var i = 0; i < targets.length; i++)
+    for (let i = 0; i < targets.length; i++)
       if (targets[i].kind === kind && (key === undefined || targets[i].key === key)) return i
     return -1
   }
@@ -317,8 +320,8 @@ Panel {
   function workspacesText(app) {
     if (!app || !app.workspaces || app.workspaces.length === 0) return ""
     var out = []
-    for (var i = 0; i < app.workspaces.length && i < 3; i++) {
-      var w = app.workspaces[i]
+    for (let i = 0; i < app.workspaces.length && i < 3; i++) {
+      let w = app.workspaces[i]
       out.push(/^[0-9]+$/.test(w) ? fmt(Number(w)) : w.replace(/^special:/, ""))
     }
     return out.join(", ") + (app.workspaces.length > 3 ? "…" : "")
@@ -379,19 +382,19 @@ Panel {
   function syncApps() {
     var want = apps
     var ids = {}
-    for (var i = 0; i < want.length; i++) ids[want[i].id] = true
-    for (var r = appModel.count - 1; r >= 0; r--)
+    for (let i = 0; i < want.length; i++) ids[want[i].id] = true
+    for (let r = appModel.count - 1; r >= 0; r--)
       if (!ids[appModel.get(r).uid]) appModel.remove(r, 1)
-    for (var j = 0; j < want.length; j++) {
-      var a = want[j]
-      var payload = JSON.stringify(a)
-      var group = Model.groupOf(a)
-      var found = -1
-      for (var k = j; k < appModel.count; k++) if (appModel.get(k).uid === a.id) { found = k; break }
+    for (let j = 0; j < want.length; j++) {
+      let a = want[j]
+      let payload = JSON.stringify(a)
+      let group = Model.groupOf(a)
+      let found = -1
+      for (let k = j; k < appModel.count; k++) if (appModel.get(k).uid === a.id) { found = k; break }
       if (found < 0) appModel.insert(j, { uid: a.id, group: group, payload: payload })
       else {
         if (found !== j) appModel.move(found, j, 1)
-        var row = appModel.get(j)
+        let row = appModel.get(j)
         if (row.payload !== payload) appModel.setProperty(j, "payload", payload)
         if (row.group !== group) appModel.setProperty(j, "group", group)
       }
@@ -746,7 +749,7 @@ Panel {
                     Text {
                       anchors.verticalCenter: parent.verticalCenter
                       textFormat: Text.PlainText
-                      text: chip.modelData.icon
+                      text: chip.modelData.icon || ""
                       color: chip.tint
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
@@ -755,7 +758,7 @@ Panel {
                     Text {
                       anchors.verticalCenter: parent.verticalCenter
                       textFormat: Text.PlainText
-                      text: chip.modelData.text
+                      text: chip.modelData.text || ""
                       color: chip.tint
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
@@ -1011,11 +1014,11 @@ Panel {
                   HabitRow {
                     required property var modelData
                     width: parent.width
-                    name: modelData.name
+                    name: modelData.name || ""
                     ratio: modelData.learnedWait / Math.max(60, (root.napState.napAfterMinutes || 5) * 60)
                     waitText: root.fill(strings.t("learned.waits"), [root.dur(modelData.learnedWait)])
                     detail: root.fill(strings.tn("learned.detail", modelData.returns), [root.dur(modelData.typicalGap), root.fmt(modelData.returns)])
-                      + (modelData.factors.indexOf("restless") >= 0 ? strings.t("learned.sep") + strings.t("factor.restless") : "")
+                      + ((modelData.factors || []).indexOf("restless") >= 0 ? strings.t("learned.sep") + strings.t("factor.restless") : "")
                     foreground: root.fg
                     accent: root.accent
                     fontFamily: root.fontFamily
@@ -1147,7 +1150,7 @@ Panel {
                     KeepChip {
                       required property var modelData
                       width: (settingsCol.width - Style.space(6)) / 2
-                      icon: modelData.icon
+                      icon: modelData.icon || ""
                       label: strings.t("keep." + modelData.key)
                       checked: !(root.napState.keepAwake && root.napState.keepAwake[modelData.key] === false)
                       hasCursor: root.cursorOnKeep(modelData.key)

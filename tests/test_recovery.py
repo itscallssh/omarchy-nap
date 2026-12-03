@@ -71,9 +71,9 @@ class WriteAhead(Base):
         seen = []
         real = self.cg.set_frozen
 
-        def spy(cg, frozen):
+        def spy(cg, frozen, ident):
             seen.append((frozen, napd.read_record()))
-            return real(cg, frozen)
+            return real(cg, frozen, ident)
 
         with mock.patch.object(self.cg, "set_frozen", side_effect=spy), \
                 mock.patch.object(napd, "comm_of", return_value="spin"):
@@ -94,7 +94,7 @@ class WriteAhead(Base):
         d, app = self.daemon()
         with mock.patch.object(napd, "comm_of", return_value="spin"):
             self.assertTrue(d.freeze(app))
-        with mock.patch.object(self.cg, "set_frozen", return_value=False):
+        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
             d.thaw(app, "test")
         self.assertEqual(self.freeze_file(), "1")
         self.assertEqual(napd.read_record(), {UNIT: app.ident})
@@ -108,7 +108,7 @@ class WriteAhead(Base):
         with open(os.path.join(self.path(), "cgroup.freeze"), "w") as fh:
             fh.write("1")
         napd.write_record({UNIT: self.cg.ident(UNIT)})
-        with mock.patch.object(self.cg, "set_frozen", return_value=False):
+        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
             left = napd.thaw_record(self.cg)
         self.assertEqual(left, {UNIT: self.cg.ident(UNIT)})
         self.assertEqual(napd.read_record(), left)
@@ -148,11 +148,120 @@ class Identity(Base):
         self.assertEqual(d.frozen_by_us, {})
         self.assertFalse(os.path.exists(self.rec))
 
-    def test_records_without_an_inode_are_ignored(self):
+    def test_records_without_an_inode_are_not_bound_entries(self):
         os.makedirs(os.path.dirname(self.rec), exist_ok=True)
         with open(self.rec, "w") as fh:
-            fh.write(UNIT + "\n/etc/passwd\t1\n" + UNIT + "/../../x\t5\n")
-        self.assertEqual(napd.read_record(), {})
+            fh.write(UNIT + "\n/etc/passwd\t1\n" + UNIT + "/../../x\t5\n/etc\n")
+        legacy = {}
+        self.assertEqual(napd.read_record(legacy=legacy), {})
+        self.assertEqual(list(legacy), [UNIT])
+
+    def test_write_goes_to_the_verified_instance_even_if_recreated_mid_call(self):
+        """The unit is recreated after the identity check but before the
+        write: the write must land on the old instance, never the new one."""
+        d, app = self.daemon()
+        old_dir = self.path() + ".old"
+        real = napd.Cgroups._write_at
+
+        def racing(dfd, name, value):
+            if not os.path.exists(old_dir):
+                self.recreate_unit()
+            return real(dfd, name, value)
+
+        with mock.patch.object(napd, "comm_of", return_value="spin"), \
+                mock.patch.object(napd.Cgroups, "_write_at", side_effect=racing):
+            d.freeze(app)
+        self.assertEqual(self.freeze_file(), "0")
+        with open(os.path.join(old_dir, "cgroup.freeze")) as fh:
+            self.assertEqual(fh.read().strip(), "1")
+
+    def test_breathing_never_touches_a_recreated_unit(self):
+        d, app = self.daemon()
+        with mock.patch.object(napd, "comm_of", return_value="spin"):
+            self.assertTrue(d.freeze(app))
+        self.recreate_unit()
+        self.assertFalse(self.cg.set_frozen(UNIT, False, app.ident))
+        self.assertFalse(self.cg.set_frozen(UNIT, True, app.ident))
+        self.assertEqual(self.freeze_file(), "0")
+
+
+class Legacy(Base):
+    """Path-only lines written by 1.4.0 and earlier."""
+
+    def legacy_record(self, age=0):
+        os.makedirs(os.path.dirname(self.rec), exist_ok=True)
+        with open(self.rec, "w") as fh:
+            fh.write(UNIT + "\n")
+        if age:
+            t = os.stat(self.path()).st_ctime + age
+            os.utime(self.rec, (t, t))
+
+    def frozen_now(self):
+        with open(os.path.join(self.path(), "cgroup.freeze"), "w") as fh:
+            fh.write("1")
+
+    def test_a_frozen_cgroup_older_than_the_record_is_thawed(self):
+        self.frozen_now()
+        self.legacy_record(age=5)
+        self.assertEqual(napd.thaw_record(self.cg), {})
+        self.assertEqual(self.freeze_file(), "0")
+        self.assertFalse(os.path.exists(self.rec))
+
+    def test_a_cgroup_created_after_the_record_is_left_alone(self):
+        self.frozen_now()
+        self.legacy_record(age=-5)
+        self.assertEqual(napd.thaw_record(self.cg), {})
+        self.assertEqual(self.freeze_file(), "1")
+        self.assertFalse(os.path.exists(self.rec))
+
+    def test_an_unfrozen_or_missing_cgroup_needs_nothing(self):
+        self.legacy_record(age=5)
+        self.assertEqual(napd.thaw_record(self.cg), {})
+        self.assertEqual(self.freeze_file(), "0")
+        shutil.rmtree(self.path())
+        self.legacy_record()
+        self.assertEqual(napd.thaw_record(self.cg), {})
+        self.assertFalse(os.path.exists(self.rec))
+
+    def test_a_legacy_line_that_will_not_thaw_is_kept_with_its_age(self):
+        self.frozen_now()
+        self.legacy_record(age=5)
+        since = os.stat(self.rec).st_mtime
+        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
+            napd.thaw_record(self.cg)
+        legacy = {}
+        napd.read_record(legacy=legacy)
+        self.assertAlmostEqual(legacy[UNIT], since, places=3)
+        self.assertEqual(napd.thaw_record(self.cg), {})
+        self.assertEqual(self.freeze_file(), "0")
+        self.assertFalse(os.path.exists(self.rec))
+
+    def test_the_daemon_keeps_legacy_lines_when_it_rewrites_the_record(self):
+        self.frozen_now()
+        self.legacy_record(age=5)
+        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
+            napd.thaw_record(self.cg)
+        other = UNIT.replace("ab12cd", "ef34gh")
+        napd.write_record({other: 7})
+        legacy = {}
+        self.assertEqual(napd.read_record(legacy=legacy), {other: 7})
+        self.assertIn(UNIT, legacy)
+        napd.write_record({})
+        self.assertTrue(os.path.exists(self.rec))
+        self.assertEqual(napd.thaw_record(self.cg), {})
+        self.assertEqual(self.freeze_file(), "0")
+        self.assertFalse(os.path.exists(self.rec))
+
+    def test_the_running_daemon_retries_legacy_lines(self):
+        self.frozen_now()
+        self.legacy_record(age=5)
+        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
+            napd.thaw_record(self.cg)
+        d, _app = self.daemon()
+        d.apps = {}
+        d.retry_thaws()
+        self.assertEqual(self.freeze_file(), "0")
+        self.assertFalse(os.path.exists(self.rec))
 
 
 if __name__ == "__main__":

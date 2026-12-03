@@ -69,6 +69,15 @@ Then click the moon and press **Start Nap**, or run:
 
 This installs and starts a systemd user service, `omarchy-nap.service`, which runs `bin/napd.py`. Everything runs as you. **No sudo or pkexec is required**: systemd delegates the freezer of your own app units to your user.
 
+### Updating
+
+```bash
+omarchy plugin update io.github.itscallssh.nap
+~/.config/omarchy/plugins/io.github.itscallssh.nap/bin/nap setup
+```
+
+`nap setup` restarts the service. The old daemon thaws everything as it stops, and the unit's `ExecStopPost` then runs the new code's recovery on whatever is left in the record. Records written by Nap 1.4.0 and earlier name only a path. Those are thawed only when the cgroup at that path is frozen and is no newer than the record; a unit created after the record was written is a different instance and is left alone. The same recovery runs again when the service starts, and `nap recover` runs it by hand while the service is stopped.
+
 ### Requirements
 
 - Omarchy 4.5 or 4.6+ with Hyprland. Apps must be launched the Omarchy way, through `uwsm-app`, which gives each app its own systemd unit. Apps started some other way are simply never touched.
@@ -93,6 +102,7 @@ nap set KEY VALUE        napAfterMinutes, keepAwake.audio, keepAwake.downloads, 
 nap setup                install and start the background service
 nap uninstall            stop and remove the background service
 nap doctor               check that this machine can run Nap
+nap recover              thaw anything a stopped or older Nap left frozen
 ```
 
 `APP` can be:

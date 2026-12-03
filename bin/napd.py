@@ -34,7 +34,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import smart  # noqa: E402
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
@@ -368,28 +368,106 @@ class Cgroups:
         except OSError:
             return None
 
+    def open_bound(self, cg, ident):
+        """Opens the cgroup directory and checks the open handle is the
+        instance `ident` names. Every later read or write of its control
+        files goes through this handle (openat), so a unit recreated at the
+        same path can never receive a freeze or thaw meant for the old one.
+        Returns the fd, or None when the cgroup is gone or was replaced."""
+        try:
+            fd = os.open(os.path.join(self.root, cg.lstrip("/")),
+                         os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            return None
+        try:
+            if ident is not None and os.fstat(fd).st_ino == ident:
+                return fd
+        except OSError:
+            pass
+        os.close(fd)
+        return None
+
+    @staticmethod
+    def _write_at(dfd, name, value):
+        fd = os.open(name, os.O_WRONLY | os.O_CLOEXEC, dir_fd=dfd)
+        try:
+            os.write(fd, value.encode())
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _read_at(dfd, name):
+        fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC, dir_fd=dfd)
+        try:
+            return os.read(fd, 64).decode().strip()
+        finally:
+            os.close(fd)
+
     def thaw_checked(self, cg, ident):
         """Thaws the cgroup only if it is still the one we froze, and reports
         whether nothing of ours is left frozen there. A cgroup that is gone,
         or was replaced by another at the same path, needs nothing."""
-        if ident is None or self.ident(cg) != ident:
-            return True
-        self.set_frozen(cg, False)
-        try:
-            with open(self.fs(cg, "cgroup.freeze")) as fh:
-                return fh.read().strip() == "0"
-        except OSError:
-            # Unreadable: fine only if the cgroup itself is gone or replaced.
+        dfd = self.open_bound(cg, ident)
+        if dfd is None:
             return self.ident(cg) != ident
-
-    def set_frozen(self, cg, frozen):
         try:
-            with open(self.fs(cg, "cgroup.freeze"), "w") as fh:
-                fh.write("1" if frozen else "0")
+            try:
+                self._write_at(dfd, "cgroup.freeze", "0")
+            except OSError as exc:
+                log("cannot thaw %s: %s" % (cg, exc))
+            try:
+                return self._read_at(dfd, "cgroup.freeze") == "0"
+            except OSError:
+                # Unreadable: fine only if our instance itself is gone.
+                return self.ident(cg) != ident
+        finally:
+            os.close(dfd)
+
+    def set_frozen(self, cg, frozen, ident):
+        """Freezes or thaws exactly the instance `ident` names. False, and
+        nothing written, when the path now holds another cgroup."""
+        dfd = self.open_bound(cg, ident)
+        if dfd is None:
+            log("not %s %s: it is gone or was recreated" % ("freezing" if frozen else "thawing", cg))
+            return False
+        try:
+            self._write_at(dfd, "cgroup.freeze", "1" if frozen else "0")
             return True
         except OSError as exc:
             log("cannot %s %s: %s" % ("freeze" if frozen else "thaw", cg, exc))
             return False
+        finally:
+            os.close(dfd)
+
+    def thaw_legacy(self, cg, since):
+        """Recovery for a record line from before 1.4.1, which names only a
+        path. The instance can't be proven, so it is thawed only when all of
+        these hold: the cgroup exists, it was created no later than the
+        record was last written (a unit recreated after that is a newer
+        instance and is left alone), and it is frozen right now. The check
+        and the write share one handle. Returns True when the line is done."""
+        try:
+            fd = os.open(os.path.join(self.root, cg.lstrip("/")),
+                         os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            return True
+        try:
+            st = os.fstat(fd)
+            if since is None or st.st_ctime > since:
+                log("legacy record for %s is older than the cgroup; left alone" % cg)
+                return True
+            if self._read_at(fd, "cgroup.freeze") != "1":
+                return True
+            self._write_at(fd, "cgroup.freeze", "0")
+            ok = self._read_at(fd, "cgroup.freeze") == "0"
+            if ok:
+                log("thawed", cg, "from a legacy record")
+            return ok
+        except OSError as exc:
+            log("cannot thaw legacy %s: %s" % (cg, exc))
+            return False
+        finally:
+            os.close(fd)
 
 
 def comm_of(pid):
@@ -635,29 +713,52 @@ def short_title(title, names):
     return t[:80]
 
 
-def read_record(path=None):
+LEGACY_TAG = "legacy@"
+
+
+def read_record(path=None, legacy=None):
     """{cgroup path: ident} from the recovery record. Lines are
-    "path<TAB>inode"; an entry with a bad path or no inode is dropped, since
-    it can't be told apart from a new cgroup at the same path."""
+    "path<TAB>inode". Lines from before 1.4.1 name only a path; they can't be
+    told apart from a new cgroup at the same path, so they never become bound
+    entries. When `legacy` (a dict) is given it gets {path: since}, where
+    since is the time the old record was last written: a bare line takes the
+    file's mtime, and a kept one carries it as "path<TAB>legacy@<time>".
+    Lines with a bad path are dropped."""
     entries = {}
+    path = path or FROZEN_RECORD
     try:
-        with open(path or FROZEN_RECORD) as fh:
+        mtime = os.stat(path).st_mtime
+        with open(path) as fh:
             for line in fh:
-                cg, _, ino = line.strip().partition("\t")
-                if not cg or Cgroups.unit_path(cg) != cg or not ino.isdigit():
+                cg, tab, rest = line.strip().partition("\t")
+                if not cg or Cgroups.unit_path(cg) != cg:
                     continue
-                entries[cg] = int(ino)
+                if rest.isdigit():
+                    entries[cg] = int(rest)
+                elif legacy is None:
+                    continue
+                elif not tab:
+                    legacy[cg] = mtime
+                elif rest.startswith(LEGACY_TAG):
+                    try:
+                        legacy[cg] = float(rest[len(LEGACY_TAG):])
+                    except ValueError:
+                        pass
     except OSError:
         pass
     return entries
 
 
-def write_record(entries, path=None):
+def write_record(entries, path=None, legacy=None):
     """Writes the recovery record atomically, or removes it when empty.
-    Returns False when it could not be written."""
+    Legacy lines still waiting in the file are kept unless `legacy` gives
+    the new set. Returns False when it could not be written."""
     path = path or FROZEN_RECORD
+    if legacy is None:
+        legacy = {}
+        read_record(path, legacy)
     try:
-        if not entries:
+        if not entries and not legacy:
             try:
                 os.unlink(path)
             except FileNotFoundError:
@@ -668,6 +769,9 @@ def write_record(entries, path=None):
         with open(tmp, "w") as fh:
             for cg in sorted(entries):
                 fh.write("%s\t%d\n" % (cg, entries[cg]))
+            for cg in sorted(legacy):
+                if cg not in entries:
+                    fh.write("%s\t%s%.6f\n" % (cg, LEGACY_TAG, legacy[cg]))
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
@@ -679,12 +783,17 @@ def write_record(entries, path=None):
 
 def thaw_record(cg):
     """Thaws every cgroup in the recovery record that is still the one we
-    froze. Entries that would not thaw stay in the record for the next try."""
+    froze, and settles legacy path-only lines with thaw_legacy. Entries that
+    would not thaw stay in the record for the next try."""
+    legacy = {}
+    entries = read_record(legacy=legacy)
     left = {}
-    for path, ident in read_record().items():
+    for path, ident in entries.items():
         if not cg.thaw_checked(path, ident):
             left[path] = ident
-    write_record(left)
+    stuck = {p: t for p, t in legacy.items()
+             if p not in entries and not cg.thaw_legacy(p, t)}
+    write_record(left, legacy=stuck)
     return left
 
 
@@ -866,7 +975,7 @@ class Napd:
             del self.frozen_by_us[app.cg]
             app.reason = "error"
             return False
-        if not self.cg.set_frozen(app.cg, True):
+        if not self.cg.set_frozen(app.cg, True, ident):
             if self.cg.thaw_checked(app.cg, ident):
                 del self.frozen_by_us[app.cg]
                 self.record_frozen()
@@ -909,6 +1018,12 @@ class Napd:
             for cg, ident in list(self.frozen_by_us.items()):
                 if cg not in napping:
                     self.release(cg, ident)
+            legacy = {}
+            read_record(legacy=legacy)
+            if legacy:
+                stuck = {p: t for p, t in legacy.items() if not self.cg.thaw_legacy(p, t)}
+                if stuck != legacy:
+                    write_record(dict(self.frozen_by_us), legacy=stuck)
 
     def thaw_all(self, why="stop"):
         with self.lock:
@@ -1168,15 +1283,13 @@ class Napd:
         if not napping:
             return
         for app in napping:
-            if self.cg.ident(app.cg) == app.ident:
-                self.cg.set_frozen(app.cg, False)
+            self.cg.set_frozen(app.cg, False, app.ident)
         self.stop.wait(self.cfg["breatheMs"] * scale / 1000.0)
         with self.lock:
             for app in napping:
                 # Its record entry stays in place for the whole breath.
-                if (app.napping and self.apps.get(app.cg) is app
-                        and self.cg.ident(app.cg) == app.ident):
-                    self.cg.set_frozen(app.cg, True)
+                if app.napping and self.apps.get(app.cg) is app:
+                    self.cg.set_frozen(app.cg, True, app.ident)
 
     # ---------------- events
 

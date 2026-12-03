@@ -18,7 +18,7 @@ Item {
   property string emptyLabel: ""
   property int hoveredIndex: -1
   readonly property bool empty: {
-    for (var i = 0; i < values.length; i++) if (values[i] > 0) return false
+    for (let i = 0; i < values.length; i++) if (values[i] > 0) return false
     return true
   }
 

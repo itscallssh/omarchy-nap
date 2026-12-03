@@ -19,12 +19,14 @@
   nap setup                install and start the background service
   nap uninstall            stop and remove the background service
   nap doctor               check that this machine can run Nap
+  nap recover              thaw anything a stopped or older Nap left frozen
 """
 
 import json
 import os
 import shutil
 import socket
+import re
 import subprocess
 import sys
 import time
@@ -78,7 +80,11 @@ def go(target):
     if not reply.get("ok"):
         print("nap: " + str(reply.get("error", "failed")), file=sys.stderr)
         return 1
-    addr = reply["address"]
+    addr = str(reply.get("address", ""))
+    # Only a Hyprland window address goes into a dispatcher, never free text.
+    if not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", addr):
+        print("nap: got a bad window address from the service", file=sys.stderr)
+        return 1
     # Omarchy's own way: the Lua dispatcher, then the classic one.
     lua = 'hl.dsp.focus({ window = "address:%s" })' % addr
     for cmd in (["hyprctl", "dispatch", lua], ["hyprctl", "dispatch", "focuswindow", "address:" + addr]):
@@ -166,6 +172,16 @@ def setup():
         systemctl("restart", UNIT_NAME)
         print("Nap is on. Apps you haven't looked at for 5 minutes will nap.")
     return code
+
+
+def recover():
+    """Runs napd's own recovery: every recorded freeze that is still ours is
+    thawed, including path-only records left by Nap 1.4.0 and earlier."""
+    if send({"cmd": "status"}) is not None:
+        print("nap: the service is running and recovers on its own; "
+              "stop it first with: systemctl --user stop " + UNIT_NAME, file=sys.stderr)
+        return 1
+    return subprocess.run([sys.executable, os.path.join(HERE, "napd.py"), "--thaw-recorded"]).returncode
 
 
 def uninstall():
@@ -259,6 +275,8 @@ def main(argv):
         return uninstall()
     if cmd == "doctor":
         return 1 if doctor() else 0
+    if cmd == "recover":
+        return recover()
     print("nap: unknown command %r (try nap --help)" % cmd, file=sys.stderr)
     return 2
 
