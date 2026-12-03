@@ -87,7 +87,7 @@ test("keyboard cursor", () => {
   assert.deepStrictEqual(t.map(x => x.kind), ["pause", "wake", "app", "app", "app"])
   assert.deepStrictEqual(M.cursorTargets(3, "insights"), [])
   const st = M.cursorTargets(3, "settings").map(x => x.kind)
-  assert.deepStrictEqual(st, ["smart", "slider", "keep", "keep", "keep", "keep", "keep", "keep", "forget"])
+  assert.deepStrictEqual(st, ["smart", "slider", "keep", "keep", "keep", "keep", "keep", "keep", "keep", "forget"])
   assert.strictEqual(M.nextTab("apps", 1), "insights")
   assert.strictEqual(M.nextTab("apps", -1), "settings")
   assert.strictEqual(M.nextTab("bogus", 1), "insights")

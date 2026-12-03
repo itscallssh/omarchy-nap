@@ -16,6 +16,7 @@ Chromium on workspace 3, Discord on 5 and Obsidian on 4 all keep burning CPU whi
   - sharing the screen
   - downloading (more than 150 KB/s by default)
   - holding the clipboard you just copied from
+  - serving other apps: a VPN or proxy (v2rayN, Nekoray, Hiddify, Clash Verge and others, found by their core such as xray, sing-box or mihomo, or by an open TUN device), or any app another app is connected to over localhost. It stays awake for 10 minutes after the last connection, because a frozen proxy would make the next request hang.
   - on your keep-awake list (terminals, editors, OBS, Steam and VMs are on it by default)
 - **Lets apps breathe.** A napping app is thawed for a quarter of a second every few seconds. That is often enough to answer Hyprland's "are you alive?" ping, so you never get a "not responding" dialog. It also keeps connections from timing out and lets messages arrive. If the dialog ever does appear, Nap wakes everything and breathes longer for ten minutes.
 - **Never leaves anything frozen.** When Nap stops, crashes, is turned off or is uninstalled, everything it froze is thawed. The service's `ExecStopPost` thaws from a record file even after a `kill -9`.
@@ -72,7 +73,7 @@ This installs and starts a systemd user service, `omarchy-nap.service`, which ru
 
 - Omarchy 4.5 or 4.6+ with Hyprland. Apps must be launched the Omarchy way, through `uwsm-app`, which gives each app its own systemd unit. Apps started some other way are simply never touched.
 - Python 3 (ships with Arch).
-- Optional, each one turns on one keep-awake check: `pactl` (audio and microphone), `pw-dump` (screen sharing), `ss` (downloads) and `wl-paste` (clipboard). All ship with Omarchy.
+- Optional, each one turns on one keep-awake check: `pactl` (audio and microphone), `pw-dump` (screen sharing), `ss` (downloads and apps serving other apps) and `wl-paste` (clipboard). All ship with Omarchy.
 
 `nap doctor` checks all of this.
 
@@ -117,7 +118,7 @@ The settings live in `~/.config/omarchy/nap/config.json`. The panel and `nap set
   "napAfterMinutes": 5,
   "breatheMs": 250,
   "downloadKBps": 150,
-  "keepAwake": { "audio": true, "camera": true, "microphone": true, "screenShare": true, "downloads": true, "clipboard": true },
+  "keepAwake": { "audio": true, "camera": true, "microphone": true, "screenShare": true, "downloads": true, "clipboard": true, "serving": true },
   "neverNap": ["Alacritty", "kitty", "com.mitchellh.ghostty", "code", "jetbrains-*", "steam", "obs"]
 }
 ```

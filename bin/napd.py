@@ -34,7 +34,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import smart  # noqa: E402
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
@@ -63,6 +63,8 @@ DEFAULT_CONFIG = {
         "screenShare": True,
         "downloads": True,
         "clipboard": True,
+        # VPNs, proxies and local servers other apps are talking to.
+        "serving": True,
     },
     "downloadKBps": 150,
     # Window classes that never nap (shell-style wildcards, case-insensitive).
@@ -77,6 +79,83 @@ DEFAULT_CONFIG = {
         "org.kde.kdenlive", "blender", "virt-manager", "VirtualBox*",
     ],
 }
+
+# Cores of VPN and proxy apps (v2rayN, Nekoray, Hiddify, Clash Verge, ...).
+# Other apps' traffic flows through them, so an app holding one never naps,
+# even while no connection is open: the next one would hang until it breathed.
+# Names are /proc comm, which the kernel cuts at 15 characters.
+SERVING_COMMS = {
+    "xray", "v2ray", "sing-box", "mihomo", "clash", "clash-meta", "verge-mihomo",
+    "hysteria", "hysteria2", "tuic-client", "naive", "trojan", "trojan-go", "ss-local",
+    "sslocal", "nekobox_core", "nekoray_core", "hiddify-core", "HiddifyCli",
+    "outline-go-tun2", "tun2socks", "openvpn", "wireguard-go", "tor", "obfs4proxy",
+    "lyrebird", "snowflake-clien", "psiphon-tunnel-", "warp-svc", "dnscrypt-proxy",
+}
+
+# How long an app stays awake after another app last talked to it.
+SERVING_HOLD_S = 600.0
+
+LOOPBACK = ("127.", "[::1]", "::1", "[::ffff:127.")
+
+
+def split_addr(addr):
+    """("127.0.0.1", 10808) from "127.0.0.1:10808" or "[::1]:10808"."""
+    host, _, port = addr.rpartition(":")
+    try:
+        return host, int(port)
+    except ValueError:
+        return host, -1
+
+
+def serving_pids():
+    """Who is connected to whom over loopback TCP, such as a browser using a
+    local proxy: {listener pid: {client pids}}. The caller drops clients from
+    the listener's own app, so an app talking to itself doesn't count."""
+    try:
+        out = subprocess.run(["ss", "-HtanpO"], capture_output=True, timeout=3.0, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    listeners = {}
+    conns = []
+    for line in out.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        state, local, peer = parts[0], parts[3], parts[4]
+        pids = {int(p) for p in SS_PID_RE.findall(line)}
+        if state == "LISTEN":
+            _, port = split_addr(local)
+            if port > 0 and pids:
+                listeners.setdefault(port, set()).update(pids)
+        elif state == "ESTAB":
+            conns.append((local, peer, pids))
+    serving = {}
+    for local, peer, pids in conns:
+        host, port = split_addr(peer)
+        if not host.startswith(LOOPBACK) or port not in listeners or not pids:
+            continue
+        owners = listeners[port]
+        # The client's half of a connection to one of our listening ports.
+        if pids & owners:
+            continue
+        for owner in owners:
+            serving.setdefault(owner, set()).update(pids)
+    return serving
+
+
+def holds_tun(pid):
+    """True when the process has the kernel's TUN device open (a VPN)."""
+    try:
+        for fd in os.listdir("/proc/%d/fd" % pid):
+            try:
+                if os.readlink("/proc/%d/fd/%s" % (pid, fd)) == "/dev/net/tun":
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
 
 # Processes that hold the desktop together. A unit holding any of them is
 # never frozen, whatever else it holds.
@@ -561,6 +640,7 @@ class App:
         self.io_t = None
         self.forced_until = 0.0  # "nap now" overrides the wait
         self.woken_until = 0.0   # "wake" keeps it up for a while
+        self.serving_until = 0.0 # another app talked to it lately
         self.seen = 0.0
         self.wait_s = None       # this app's wait, from smart mode
         self.factors = []
@@ -850,6 +930,18 @@ class Napd:
             return "screenShare"
         if keep["clipboard"] and self.clipboard_owner == app.cg:
             return "clipboard"
+        if keep.get("serving", True):
+            now = self.clock()
+            served = signals.get("serving", {})
+            clients = set()
+            for p in pids:
+                clients |= served.get(p, set())
+            if (clients - pids
+                    or any(comm_of(p) in SERVING_COMMS for p in pids)
+                    or any(holds_tun(p) for p in pids)):
+                app.serving_until = now + SERVING_HOLD_S
+            if app.serving_until > now:
+                return "serving"
         if keep["downloads"] and not app.napping:
             rx = sum(signals.get("rx", {}).get(p, 0) for p in pids)
             wb = sum(io_write_bytes(p) for p in pids)
@@ -880,6 +972,8 @@ class Napd:
             signals["share"] = screenshare_pids()
         if keep["downloads"]:
             signals["rx"] = tcp_rx_by_pid()
+        if keep.get("serving", True):
+            signals["serving"] = serving_pids()
         return signals
 
     def evaluate(self):
@@ -1300,7 +1394,7 @@ class Napd:
                 "factors": list(app.factors)[:6] if status in ("waiting", "napping") else [],
             })
         order = {"napping": 0, "waiting": 1, "held": 2, "visible": 3}
-        apps.sort(key=lambda a: (order.get(a["status"], 9), a["napAt"], a["name"].lower()))
+        apps.sort(key=lambda a: (order.get(a["status"], 9), a["napAt"], a["name"].lower(), a["instance"]))
         self._roll_stats()
         return {
             "version": VERSION,

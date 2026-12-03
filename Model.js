@@ -22,7 +22,7 @@ function cleanText(value, max) {
 var STATUSES = { napping: true, waiting: true, held: true, visible: true }
 var REASONS = {
   never: true, audio: true, microphone: true, camera: true, screenShare: true,
-  downloads: true, clipboard: true, woken: true, protected: true, empty: true,
+  downloads: true, clipboard: true, serving: true, woken: true, protected: true, empty: true,
   error: true, paused: true, off: true
 }
 
@@ -108,7 +108,8 @@ function parseState(raw) {
     napAfterMinutes: clampInt(data.napAfterMinutes, 1, 240, 5),
     keepAwake: {
       audio: keep.audio !== false, camera: keep.camera !== false, microphone: keep.microphone !== false,
-      screenShare: keep.screenShare !== false, downloads: keep.downloads !== false, clipboard: keep.clipboard !== false
+      screenShare: keep.screenShare !== false, downloads: keep.downloads !== false, clipboard: keep.clipboard !== false,
+      serving: keep.serving !== false
     },
     breatheEvery: Math.max(0, Number(data.breatheEvery) || 0),
     breatheMs: clampInt(data.breatheMs, 0, 5000, 250),
@@ -172,7 +173,7 @@ function bars(hours) {
 // Cursor targets, top to bottom: each app row, then the slider, then the
 // footer buttons. Kept here so the keyboard model is testable.
 // What the keyboard cursor walks through on each tab.
-var KEEP_KEYS = ["audio", "microphone", "camera", "screenShare", "downloads", "clipboard"]
+var KEEP_KEYS = ["audio", "microphone", "camera", "screenShare", "downloads", "clipboard", "serving"]
 
 function cursorTargets(appCount, tab) {
   var list = []

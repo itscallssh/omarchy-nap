@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0 (2026-12-03)
+
+Apps other apps depend on stay awake.
+
+- New keep-awake check, "Serving other apps", on by default. It keeps three kinds of app awake: a VPN or proxy app (its core, such as xray, sing-box, mihomo or openvpn, runs in the app's unit), an app with the TUN device open, and an app that another app is connected to over localhost. The app stays awake for 10 minutes after the last connection. It can be turned off with `nap set keepAwake.serving false` or in Settings.
+- Copies of one app with the same wait are listed in their number order.
+- Settings: "Forget learning" now sits beside the last keep-awake switch, so the page fits the square.
+
 ## 1.3.0 (2026-12-03)
 
 Telling copies of one app apart.

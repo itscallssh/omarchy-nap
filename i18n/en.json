@@ -111,6 +111,8 @@
   "keep.screenShare": "Sharing the screen",
   "keep.downloads": "Downloading",
   "keep.clipboard": "Holding the clipboard",
-  "action.forget": "Forget what Nap learned",
-  "action.go": "Go to window"
+  "action.forget": "Forget learning",
+  "action.go": "Go to window",
+  "reason.serving": "Serving other apps",
+  "keep.serving": "Serving other apps"
 }

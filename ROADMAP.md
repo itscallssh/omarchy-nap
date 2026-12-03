@@ -24,6 +24,7 @@
 
 ## 1.4: smarter keep-awake
 
+- [x] Keep VPNs, proxies and local servers other apps use awake (1.4.0)
 - [ ] Manual per-app wait times ("Discord after 2 minutes, Chromium after 15"), on top of the learned ones
 - [ ] Recognize a running build or test in an editor's terminal by its CPU pattern, so editors can leave the default keep-awake list
 - [ ] Hold an app awake while it shows a notification you haven't read

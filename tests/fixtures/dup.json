@@ -10,7 +10,8 @@
     "microphone": true,
     "screenShare": true,
     "downloads": true,
-    "clipboard": true
+    "clipboard": true,
+    "serving": true
   },
   "breatheEvery": 2.5,
   "breatheMs": 250,
@@ -178,14 +179,14 @@
     },
     {
       "id": "app-Hyprland-spotify-5.scope",
-      "name": "Spotify",
-      "klass": "spotify",
+      "name": "v2rayN",
+      "klass": "v2rayN",
       "windows": 1,
       "workspaces": [
-        "7"
+        "1"
       ],
       "status": "held",
-      "reason": "audio",
+      "reason": "serving",
       "napAt": 0,
       "nappedSince": 0,
       "savedSeconds": 0,
@@ -195,7 +196,7 @@
       "factors": [],
       "instance": 1,
       "instances": 1,
-      "title": ""
+      "title": "V7.25.6"
     },
     {
       "id": "app-Hyprland-alacritty-6.scope",

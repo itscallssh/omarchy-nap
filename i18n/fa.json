@@ -112,5 +112,7 @@
   "keep.downloads": "دانلود می‌کند",
   "keep.clipboard": "کلیپ‌بورد دست اوست",
   "action.forget": "پاک کردن آموخته‌ها",
-  "action.go": "برو سراغ پنجره"
+  "action.go": "برو سراغ پنجره",
+  "reason.serving": "در حال سرویس به برنامه‌های دیگر",
+  "keep.serving": "سرویس به برنامه‌ها"
 }

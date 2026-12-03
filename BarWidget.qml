@@ -67,6 +67,7 @@ Panel {
     screenShare: "\u{F1483}",  // md-monitor_share
     downloads: "\u{F01DA}",    // md-download
     clipboard: "\u{F0147}",    // md-clipboard
+    serving: "\u{F0318}",      // md-lan_connect
     woken: "\u{F0599}",        // md-weather_sunny
     protected: "\u{F0498}",    // md-shield
     visible: "\u{F0208}"       // md-eye
@@ -1139,7 +1140,8 @@ Panel {
                       { key: "camera", icon: "\u{F0567}" },
                       { key: "screenShare", icon: "\u{F1483}" },
                       { key: "downloads", icon: "\u{F01DA}" },
-                      { key: "clipboard", icon: "\u{F0147}" }
+                      { key: "clipboard", icon: "\u{F0147}" },
+                      { key: "serving", icon: "\u{F0318}" }
                     ]
 
                     KeepChip {
@@ -1156,21 +1158,24 @@ Panel {
                       onClicked: root.toggleKeep(modelData.key)
                     }
                   }
-                }
-              }
+                  Button {
+                    // Sits beside the last chip, so the page keeps its height.
+                    width: (settingsCol.width - Style.space(6)) / 2
+                    height: Style.space(32)
+                    // md-trash_can_outline
+                    iconText: "\u{F0A7A}"
+                    text: strings.t("action.forget")
+                    bordered: true
+                    enabled: (root.napState.habits || []).length > 0
+                    hasCursor: root.cursorOn("forget")
+                    foreground: root.fg
+                    accent: root.accent
+                    fontFamily: root.fontFamily
+                    onHovered: function(h) { if (h) root.hoverTarget("forget") }
+                    onClicked: root.command(["forget", "all"])
+                  }
 
-              Button {
-                // md-trash_can_outline
-                iconText: "\u{F0A7A}"
-                text: strings.t("action.forget")
-                bordered: true
-                enabled: (root.napState.habits || []).length > 0
-                hasCursor: root.cursorOn("forget")
-                foreground: root.fg
-                accent: root.accent
-                fontFamily: root.fontFamily
-                onHovered: function(h) { if (h) root.hoverTarget("forget") }
-                onClicked: root.command(["forget", "all"])
+                }
               }
 
               Text {
