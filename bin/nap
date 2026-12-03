@@ -361,9 +361,16 @@ def proof(seconds=10):
         frozen = "yes" if "frozen 1" in events else "no"
         used = "-" if before is None or after is None else "%d ms" % ((after - before) // 1000)
         label = app["name"] + ("#%d" % app["instance"] if app.get("instances", 1) > 1 else "")
+        # A napping app breathes (a short thaw every few seconds so Hyprland
+        # doesn't call it unresponsive), so a little CPU is expected. More than
+        # 1% of the window means it isn't really napping.
+        if app["status"] == "napping":
+            if frozen != "yes" or (before is not None and after is not None
+                                   and after - before > seconds * 10000):
+                bad += 1
+            elif before is not None and after is not None and after != before:
+                used += " (breaths)"
         print("%-24s %-9s %-7s %s" % (label[:24], app["status"], frozen, used))
-        if app["status"] == "napping" and (frozen != "yes" or (before is not None and after is not None and after != before)):
-            bad += 1
     napping = sum(1 for a, _c, _b in rows if a["status"] == "napping")
     if not napping:
         print("Nothing is napping right now. Hide an app (or run nap now APP) and try again.")
@@ -371,7 +378,7 @@ def proof(seconds=10):
         print("nap: %d napping app(s) still used CPU or weren't frozen" % bad)
         return 1
     else:
-        print("All %d napping app(s) are frozen and used no CPU." % napping)
+        print("All %d napping app(s) are frozen; any CPU is only their short breaths." % napping)
     return 0
 
 

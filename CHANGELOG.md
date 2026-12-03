@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.8
+
+- `nap proof` allows a napping app's breaths (under 1% of the window) and marks them.
+
 ## 1.4.7
 
 - `nap proof` waits until a fresh nap is fully frozen before its first reading.
