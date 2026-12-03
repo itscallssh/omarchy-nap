@@ -78,7 +78,7 @@ omarchy plugin update io.github.itscallssh.nap
 
 `nap setup` restarts the service. The old daemon thaws everything as it stops, and then the unit's `ExecStopPost` runs the new code's recovery on whatever the record still holds. That recovery runs again when the service starts, and `nap recover` runs it by hand while the service is stopped.
 
-A record line is only removed once it is proven settled: the app was thawed and read back, its cgroup is gone, or it isn't frozen. Anything else stays and is retried, and it shows in the panel and in `nap status`. Records written by Nap 1.4.0 and earlier name only a path. Such a frozen app is thawed automatically only when its cgroup was there when the record was written. Otherwise it is listed as unverified, and `nap recover --legacy` thaws it once you've checked.
+A record line is only removed once it is proven settled: the app was thawed and read back, its cgroup is gone, or it isn't frozen. Anything else stays and is retried, and it shows in the panel and in `nap status`. Records written by Nap 1.4.0 and earlier name only a path, so they can't show which app they meant. Nap never thaws such an app on its own: it is listed as unverified, and `nap recover --legacy` thaws it once you've checked. `nap recover` exits 0 only when it knows nothing is left, 2 when something is, and 4 when it can't tell.
 
 ### Requirements
 

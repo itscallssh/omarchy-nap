@@ -35,7 +35,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import smart  # noqa: E402
 
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
@@ -474,26 +474,24 @@ class Cgroups:
         finally:
             os.close(dfd)
 
-    def thaw_legacy(self, cg, since, force=False):
+    def thaw_legacy(self, cg, since=None, force=False):
         """Recovery for a record line from before 1.4.1, which names only a
-        path. Outcomes:
+        path. Nothing in such a line (nor the record's mtime, which covers
+        every line at once) can show which instance it meant, so a frozen
+        cgroup there is never thawed on its own. Outcomes:
           GONE        nothing is at the path any more;
           IDLE        the cgroup there isn't frozen, so nothing waits on us;
-          THAWED      it was frozen and existed when the record was last
-                      written (its ctime is no later: ctime is set at
-                      creation and only moves forward), so it was thawed;
-          UNVERIFIED  it is frozen but that can't be shown (its ctime is
-                      newer, which may only mean a chmod or chown); it is
-                      left frozen, kept and surfaced, and is thawed only by
-                      `nap recover --legacy` (force);
+          UNVERIFIED  it is frozen: kept, surfaced, and thawed only by the
+                      user's explicit `nap recover --legacy` (force);
+          THAWED      force was given and the thaw was read back;
           PENDING     a check or write failed; kept and retried.
-        The check and the write share one handle."""
+        `since` is kept in the record for the user's information only. The
+        check and the write share one handle."""
         fd, outcome = self._open_dir(cg)
         if fd is None:
             return outcome
         try:
             try:
-                st = os.fstat(fd)
                 frozen = self._read_at(fd, "cgroup.freeze")
             except OSError as exc:
                 if exc.errno in self._GONE_ERRNOS:
@@ -504,11 +502,11 @@ class Cgroups:
                 return self.IDLE
             if frozen != "1":
                 return self.PENDING
-            if not force and (since is None or st.st_ctime > since):
+            if not force:
                 return self.UNVERIFIED
             result = self._thaw_fd(fd, cg)
             if result == self.THAWED:
-                log("thawed", cg, "from a legacy record")
+                log("thawed", cg, "from a legacy record, as asked")
             return result
         finally:
             os.close(fd)
@@ -891,7 +889,7 @@ def recover_record(cg, force_legacy=False, drop_unreadable=False):
         rec = Record.load()
     except RecordError as exc:
         log("cannot read the recovery record, leaving it as it is:", exc)
-        return {}, {"error": "record unreadable: %s" % exc, "items": []}
+        return {}, {"error": "record unreadable: %s" % exc, "items": [], "loaded": False}
     done = (Cgroups.THAWED, Cgroups.GONE, Cgroups.IDLE)
     unverified = set()
     for path, ident in list(rec.bound.items()):
@@ -910,7 +908,7 @@ def recover_record(cg, force_legacy=False, drop_unreadable=False):
         # could ever have frozen, so there is nothing to thaw for them.
         log("dropping %d unreadable record line(s) as asked" % len(rec.other))
         rec.other = []
-    report = {"items": rec.problems()}
+    report = {"items": rec.problems(), "loaded": True}
     for item in report["items"]:
         if item["path"] in unverified:
             item["kind"] = "unverified"
@@ -1003,6 +1001,7 @@ class Napd:
         self.frozen_by_us = {}
         # What the recovery record still holds that isn't proven settled.
         self.recovery = {"items": []}
+        self.record_synced = False
         self.stats = self._load_stats()
         self.status_note = ""
         self.last_state_write = 0.0
@@ -1072,7 +1071,30 @@ class Napd:
         except OSError as exc:
             log("cannot save stats:", exc)
 
+    def reconcile_record(self):
+        """Until the record has been read once, memory is not the whole
+        truth: an unreadable record at startup may hold entries we never
+        saw. The first successful read merges every bound entry into
+        frozen_by_us (they are then thawed and retried like any other), and
+        only after that may the record be rewritten. False while it can't
+        be read, so nothing writes over it."""
+        if getattr(self, "record_synced", False):
+            return True
+        try:
+            rec = Record.load()
+        except RecordError as exc:
+            log("recovery record still unreadable, not rewriting it:", exc)
+            return False
+        for path, ident in rec.bound.items():
+            if path not in self.frozen_by_us:
+                self.frozen_by_us[path] = ident
+                log("recovery: picked up", path, "from the record")
+        self.record_synced = True
+        return True
+
     def record_frozen(self):
+        if not self.reconcile_record():
+            return False
         return write_record(dict(self.frozen_by_us))
 
     # ---------------- freezing
@@ -1158,6 +1180,9 @@ class Napd:
         """Retries what the record still holds beyond our own freezes:
         legacy lines and anything unreadable. Proof removes a line, nothing
         else does; what is left is surfaced in the state file."""
+        if not self.reconcile_record():
+            self.recovery = {"error": "record unreadable", "items": []}
+            return
         try:
             rec = Record.load()
         except RecordError as exc:
@@ -1851,6 +1876,8 @@ class Napd:
         won't thaw yet is kept and retried with the rest."""
         left, report = recover_record(self.cg)
         self.frozen_by_us.update(left)
+        # Only a record that was actually read lets memory speak for it.
+        self.record_synced = report.get("loaded", False)
         self.set_recovery(report)
 
     def run(self):
@@ -1911,22 +1938,38 @@ class Napd:
         return 0
 
 
-def thaw_recorded():
-    """Last-resort thaw from the record file; the unit's ExecStopPost runs it."""
-    flags = sys.argv[2:]
-    _left, report = recover_record(Cgroups(), force_legacy="--legacy" in flags,
-                                   drop_unreadable="--drop-unreadable" in flags)
+def thaw_recorded(argv=(), cg=None):
+    """Last-resort thaw from the record file; the unit's ExecStopPost runs it
+    (exit 0 always, so the unit can stop). With --report, as `nap recover`
+    runs it, the report is printed as JSON on stdout and the exit code says
+    how it went: 0 settled, 2 something still needs attention, 4 the
+    result is unknown (no report could be made or saved)."""
+    flags = list(argv)
+    try:
+        _left, report = recover_record(cg or Cgroups(), force_legacy="--legacy" in flags,
+                                       drop_unreadable="--drop-unreadable" in flags)
+    except Exception as exc:  # noqa: BLE001 - any failure here is "unknown"
+        log("recovery failed:", exc)
+        report = {"error": "recovery failed: %s" % exc, "items": [], "unknown": True}
     try:
         write_json_atomic(STATE_PATH, {"version": VERSION, "running": False,
                                        "updatedAt": int(time.time()), "recovery": report})
-    except OSError:
-        pass
+    except OSError as exc:
+        log("cannot save the recovery report:", exc)
+        report["saveError"] = str(exc)
+    if "--report" not in flags:
+        return 0
+    print(json.dumps(report))
+    if report.get("unknown") or not report.get("loaded"):
+        return 4
+    if report.get("items") or report.get("error"):
+        return 2
     return 0
 
 
 def main(argv):
     if len(argv) > 1 and argv[1] == "--thaw-recorded":
-        return thaw_recorded()
+        return thaw_recorded(argv[2:])
     if len(argv) > 1 and argv[1] == "--version":
         print(VERSION)
         return 0

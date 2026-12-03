@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.4 (2026-12-03)
+
+- The record is reconciled before it is rewritten. Suppose it can't be read at startup: the daemon then writes nothing over it and freezes nothing. On the first read that works, every saved entry is merged into what the daemon tracks, and the daemon thaws and retries those entries. Only after that may the record be rewritten.
+- Path-only (1.4.0) lines that are still frozen are never thawed automatically. The record's mtime covers every line at once and can't show which instance a line meant. Such lines stay as "unverified" until you run `nap recover --legacy`. Lines whose cgroup is gone or isn't frozen are settled as before.
+- `nap recover` reports exactly what it found. It reads the report from napd (`--thaw-recorded --report`) and says success only when that report shows the record was read and nothing is left. A missing, unreadable or incomplete report gives "unknown" (exit 4). Entries left over give exit 2. If the panel's copy of the report can't be saved, it says so.
+- There are 67 tests, all passing with the real cgroup suite.
+
 ## 1.4.3 (2026-12-03)
 
 Recovery keeps every record until it is proven settled.

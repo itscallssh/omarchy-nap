@@ -1,8 +1,14 @@
 """The recovery record is written before a freeze, kept until a thaw is
 confirmed, and bound to the exact cgroup instance (its inode), so a unit
 recreated at the same path never inherits an old freeze or thaw."""
+import contextlib
 import errno
+import importlib.machinery
+import importlib.util
+import io
+import json
 import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -14,6 +20,17 @@ for _k in ("XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"):
     os.environ.setdefault(_k, os.path.join(_TMP, _k.lower()))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "bin"))
 import napd  # noqa: E402
+
+
+
+def load_cli():
+    path = os.path.join(os.path.dirname(__file__), "..", "bin", "nap")
+    loader = importlib.machinery.SourceFileLoader("nap_cli", path)
+    spec = importlib.util.spec_from_loader("nap_cli", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
 
 UNIT = "/user.slice/user-1000.slice/user@1000.service/app.slice/app-Hyprland-spin-ab12cd.scope"
 
@@ -201,10 +218,16 @@ class Legacy(Base):
         with open(os.path.join(self.path(), "cgroup.freeze"), "w") as fh:
             fh.write("1")
 
-    def test_a_frozen_cgroup_older_than_the_record_is_thawed(self):
+    def test_a_frozen_path_only_line_is_never_thawed_on_its_own(self):
+        """The record's mtime covers every line at once and says nothing
+        about which instance a line meant, even when the cgroup is older."""
         self.frozen_now()
         self.legacy_record(age=5)
-        self.assertEqual(napd.thaw_record(self.cg), {})
+        _left, report = napd.recover_record(self.cg)
+        self.assertEqual(self.freeze_file(), "1")
+        self.assertEqual(report["items"], [{"path": UNIT, "kind": "unverified"}])
+        self.assertTrue(os.path.exists(self.rec))
+        _left, report = napd.recover_record(self.cg, force_legacy=True)
         self.assertEqual(self.freeze_file(), "0")
         self.assertFalse(os.path.exists(self.rec))
 
@@ -249,11 +272,11 @@ class Legacy(Base):
         self.legacy_record(age=5)
         since = os.stat(self.rec).st_mtime
         with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
-            napd.thaw_record(self.cg)
+            napd.recover_record(self.cg, force_legacy=True)
         legacy = {}
         napd.read_record(legacy=legacy)
         self.assertAlmostEqual(legacy[UNIT], since, places=3)
-        self.assertEqual(napd.thaw_record(self.cg), {})
+        napd.recover_record(self.cg, force_legacy=True)
         self.assertEqual(self.freeze_file(), "0")
         self.assertFalse(os.path.exists(self.rec))
 
@@ -269,21 +292,24 @@ class Legacy(Base):
         self.assertIn(UNIT, legacy)
         napd.write_record({})
         self.assertTrue(os.path.exists(self.rec))
-        self.assertEqual(napd.thaw_record(self.cg), {})
+        napd.recover_record(self.cg, force_legacy=True)
         self.assertEqual(self.freeze_file(), "0")
         self.assertFalse(os.path.exists(self.rec))
 
-    def test_the_running_daemon_retries_legacy_lines(self):
+    def test_the_running_daemon_keeps_frozen_legacy_lines_until_settled(self):
         self.frozen_now()
         self.legacy_record(age=5)
         d, _app = self.daemon()
         d.apps = {}
-        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
-            d.recover()
-        self.assertEqual(d.recovery["items"], [{"path": UNIT, "kind": "legacy"}])
+        d.recover()
+        d.retry_thaws()
+        self.assertEqual(d.recovery["items"], [{"path": UNIT, "kind": "unverified"}])
+        self.assertEqual(self.freeze_file(), "1")
+        # Once it's no longer frozen (the user thawed it), the line settles.
+        with open(os.path.join(self.path(), "cgroup.freeze"), "w") as fh:
+            fh.write("0")
         d.retry_thaws()
         self.assertEqual(d.recovery["items"], [])
-        self.assertEqual(self.freeze_file(), "0")
         self.assertFalse(os.path.exists(self.rec))
 
 
@@ -362,6 +388,74 @@ class Transient(Base):
         napd.write_record({})
         with open(self.rec) as fh:
             self.assertEqual(fh.read(), "/etc/passwd\t1\nsomething odd\n")
+
+    def test_startup_with_an_unreadable_record_never_loses_its_entries(self):
+        ident = self.frozen_record()
+        other = UNIT.replace("ab12cd", "ef34gh")
+        d, app = self.daemon()
+        real = napd.Record.load
+        with mock.patch.object(napd.Record, "load", side_effect=napd.RecordError("EIO")):
+            d.recover()
+            self.assertFalse(d.record_synced)
+            # Nothing may rewrite the record while it can't be read.
+            self.assertFalse(d.record_frozen())
+            d.retry_thaws()
+        self.assertEqual(napd.read_record(), {UNIT: ident})
+        # First good read: the saved entry is merged before any rewrite.
+        d.frozen_by_us[other] = 7
+        self.assertTrue(d.record_frozen())
+        self.assertEqual(napd.read_record(), {UNIT: ident, other: 7})
+        del d.frozen_by_us[other]
+        d.retry_thaws()
+        self.assertEqual(self.freeze_file(), "0")
+        self.assertEqual(napd.read_record(), {})
+        del real, app
+
+    def run_report(self, *flags):
+        state = os.path.join(self.root, "state.json")
+        out = io.StringIO()
+        with mock.patch.object(napd, "STATE_PATH", state), contextlib.redirect_stdout(out):
+            code = napd.thaw_recorded(["--report"] + list(flags), cg=self.cg)
+        return code, json.loads(out.getvalue())
+
+    def test_the_report_exit_code_never_claims_more_than_it_knows(self):
+        self.assertEqual(self.run_report()[0], 0)
+        ident = self.frozen_record()
+        with mock.patch.object(napd.Record, "load", side_effect=napd.RecordError("EIO")):
+            code, report = self.run_report()
+        self.assertEqual(code, 4)
+        self.assertFalse(report["loaded"])
+        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
+            code, report = self.run_report()
+        self.assertEqual(code, 2)
+        self.assertEqual(napd.read_record(), {UNIT: ident})
+        with mock.patch.object(napd, "write_json_atomic", side_effect=OSError("read-only")):
+            code, report = self.run_report()
+        self.assertEqual(code, 0)
+        self.assertIn("saveError", report)
+
+    def test_the_cli_reports_unknown_instead_of_success(self):
+        nap = load_cli()
+        cases = [(0, ""), (0, "not json\n"), (4, '{"items": [], "loaded": false}\n'),
+                 (1, '{"items": [], "loaded": true}\n')]
+        for code, out in cases:
+            done = subprocess.CompletedProcess([], code, stdout=out)
+            with mock.patch.object(nap, "send", return_value=None), \
+                    mock.patch.object(nap.subprocess, "run", return_value=done), \
+                    contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(nap.recover(), 4, out)
+                self.assertNotIn("Nothing Nap froze", o.getvalue())
+        done = subprocess.CompletedProcess([], 2, stdout='{"items": [{"path": "/x", "kind": "pending"}], "loaded": true}\n')
+        with mock.patch.object(nap, "send", return_value=None), \
+                mock.patch.object(nap.subprocess, "run", return_value=done), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(nap.recover(), 2)
+        done = subprocess.CompletedProcess([], 0, stdout='{"items": [], "loaded": true}\n')
+        with mock.patch.object(nap, "send", return_value=None), \
+                mock.patch.object(nap.subprocess, "run", return_value=done), \
+                contextlib.redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(nap.recover(), 0)
+            self.assertIn("Nothing Nap froze", o.getvalue())
 
     def test_a_runtime_thaw_failure_is_surfaced(self):
         d, app = self.daemon()

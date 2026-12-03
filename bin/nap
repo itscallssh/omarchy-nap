@@ -20,8 +20,8 @@
   nap uninstall            stop and remove the background service
   nap doctor               check that this machine can run Nap
   nap recover              thaw anything a stopped or older Nap left frozen
-  nap recover --legacy     also thaw frozen apps an old (1.4.0) record names
-                           but that can't be proven to be the same instance
+  nap recover --legacy     also thaw frozen apps named by an old (1.4.0)
+                           path-only record; these are never thawed on their own
   nap recover --drop-unreadable
                            forget record lines that name no app cgroup
 """
@@ -187,7 +187,7 @@ def setup():
 RECOVERY_WHY = {
     "pending": "frozen by Nap, thaw not confirmed yet (retried)",
     "legacy": "named by an old record, not checked yet",
-    "unverified": "frozen, named by an old record, can't prove it's the same app (nap recover --legacy)",
+    "unverified": "frozen, named by an old path-only record; thaw it with nap recover --legacy",
     "unreadable": "a record line that names no app (kept, never acted on; nap recover --drop-unreadable)",
 }
 
@@ -205,29 +205,37 @@ def print_recovery(report, out=sys.stdout):
 
 
 def recover(legacy=False, drop_unreadable=False):
-    """Runs napd's own recovery: every recorded freeze that is provably ours
-    is thawed; with --legacy, frozen apps named by a pre-1.4.1 record are
-    thawed too. Nothing is dropped from the record without proof."""
+    """Runs napd's own recovery while the service is stopped and reports
+    exactly what it found. Success is only claimed on a report that says
+    nothing is left; anything else is shown, and an unreadable or missing
+    report is "unknown", never success."""
     if send({"cmd": "status"}) is not None:
         print("nap: the service is running and recovers on its own; "
               "stop it first with: systemctl --user stop " + UNIT_NAME, file=sys.stderr)
         return 1
-    cmd = [sys.executable, os.path.join(HERE, "napd.py"), "--thaw-recorded"]
+    cmd = [sys.executable, os.path.join(HERE, "napd.py"), "--thaw-recorded", "--report"]
     if legacy:
         cmd.append("--legacy")
     if drop_unreadable:
         cmd.append("--drop-unreadable")
-    code = subprocess.run(cmd).returncode
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    report = None
     try:
-        with open(STATE_PATH) as fh:
-            report = json.load(fh).get("recovery")
-    except (OSError, ValueError):
-        report = None
-    if print_recovery(report, sys.stderr):
-        return 1
-    if code == 0:
-        print("Nothing Nap froze is left frozen.")
-    return code
+        report = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        pass
+    if not isinstance(report, dict) or proc.returncode not in (0, 2):
+        if isinstance(report, dict):
+            print_recovery(report, sys.stderr)
+        print("nap: the recovery result is unknown; the record was left as it is. "
+              "Check: journalctl --user -u " + UNIT_NAME, file=sys.stderr)
+        return 4
+    if report.get("saveError"):
+        print("nap: note: the report couldn't be saved for the panel: " + report["saveError"], file=sys.stderr)
+    if print_recovery(report, sys.stderr) or proc.returncode != 0:
+        return 2
+    print("Nothing Nap froze is left frozen.")
+    return 0
 
 
 def uninstall():
