@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.6
+
+- `nap proof`: measures each app's real CPU use for a few seconds straight from the kernel, and whether it is frozen.
+- The daemon reports its real version.
+
 ## 1.4.5
 
 - Web apps show their site (x.com) instead of the raw class (chrome-x.com__-Default); the class still works as a selector.

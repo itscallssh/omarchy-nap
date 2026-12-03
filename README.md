@@ -103,6 +103,7 @@ nap set KEY VALUE        napAfterMinutes, keepAwake.audio, keepAwake.downloads, 
 nap setup                install and start the background service
 nap uninstall            stop and remove the background service
 nap doctor               check that this machine can run Nap
+nap proof [SECONDS]      measure each app's real CPU use and frozen state
 nap recover              thaw anything a stopped or older Nap left frozen
 ```
 

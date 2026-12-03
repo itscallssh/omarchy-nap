@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.itscallssh.nap",
   "name": "Nap",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "author": "Saman Shirdel",
   "license": "MIT",
   "description": "App Nap for Omarchy: apps you haven't looked at in a while sleep and use no CPU, then wake the instant you look. Music, calls, screen shares and downloads stay awake.",

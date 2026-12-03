@@ -19,6 +19,7 @@
   nap setup                install and start the background service
   nap uninstall            stop and remove the background service
   nap doctor               check that this machine can run Nap
+  nap proof [SECONDS]      measure each app's real CPU use and frozen state
   nap recover              thaw anything a stopped or older Nap left frozen
   nap recover --legacy     also thaw frozen apps named by an old (1.4.0)
                            path-only record; these are never thawed on their own
@@ -307,6 +308,64 @@ def doctor(quiet=False):
     return problems
 
 
+def _cg_read(cg, name):
+    try:
+        with open(os.path.join("/sys/fs/cgroup", cg.lstrip("/"), name)) as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _cpu_usec(cg):
+    text = _cg_read(cg, "cpu.stat") or ""
+    for line in text.splitlines():
+        if line.startswith("usage_usec "):
+            return int(line.split()[1])
+    return None
+
+
+def proof(seconds=10):
+    """Measures, straight from the kernel, how much CPU each app really uses
+    over a few seconds, and whether its cgroup is frozen. Napping apps
+    should read frozen and 0 ms."""
+    reply = send({"cmd": "status"})
+    if not reply or not reply.get("ok"):
+        print("nap: the Nap service isn't running. Start it with: nap setup", file=sys.stderr)
+        return 3
+    apps = reply["state"]["apps"]
+    rows = []
+    for app in apps:
+        out = subprocess.run(["systemctl", "--user", "show", "-p", "ControlGroup", "--value", app["id"]],
+                             capture_output=True, text=True, check=False).stdout.strip()
+        if out:
+            rows.append((app, out, _cpu_usec(out)))
+    if not rows:
+        print("No apps to measure.")
+        return 0
+    print("Measuring for %d s, straight from /sys/fs/cgroup ..." % seconds)
+    time.sleep(seconds)
+    bad = 0
+    print("%-24s %-9s %-7s %s" % ("app", "status", "frozen", "CPU used in %d s" % seconds))
+    for app, cg, before in rows:
+        after = _cpu_usec(cg)
+        events = _cg_read(cg, "cgroup.events") or ""
+        frozen = "yes" if "frozen 1" in events else "no"
+        used = "-" if before is None or after is None else "%d ms" % ((after - before) // 1000)
+        label = app["name"] + ("#%d" % app["instance"] if app.get("instances", 1) > 1 else "")
+        print("%-24s %-9s %-7s %s" % (label[:24], app["status"], frozen, used))
+        if app["status"] == "napping" and (frozen != "yes" or (before is not None and after is not None and after != before)):
+            bad += 1
+    napping = sum(1 for a, _, _ in rows if a["status"] == "napping")
+    if not napping:
+        print("Nothing is napping right now. Hide an app (or run nap now APP) and try again.")
+    elif bad:
+        print("nap: %d napping app(s) still used CPU or weren't frozen" % bad)
+        return 1
+    else:
+        print("All %d napping app(s) are frozen and used no CPU." % napping)
+    return 0
+
+
 def main(argv):
     if os.geteuid() == 0 and len(argv) > 1 and argv[1] not in ("-h", "--help", "help"):
         print("nap: don't run nap with sudo. Nap runs as you, as a systemd user service; run it again without sudo.", file=sys.stderr)
@@ -356,6 +415,8 @@ def main(argv):
         return setup()
     if cmd == "uninstall":
         return uninstall()
+    if cmd == "proof":
+        return proof(int(args[0]) if args and args[0].isdigit() else 10)
     if cmd == "doctor":
         return 1 if doctor() else 0
     if cmd == "recover":
