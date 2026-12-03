@@ -83,6 +83,25 @@ class UnitPathTests(unittest.TestCase):
         self.assertTrue(napd.window_visible({"pinned": True, "workspace": {"id": 9}}, {1}))
         self.assertFalse(napd.window_visible({"workspace": {"id": 9}}, {1}))
 
+    def test_special_workspaces_are_visible(self):
+        # Hyprland 0.57 reports special workspaces (quake console,
+        # scratchpad) with no id, only a name/address such as
+        # "special:qconsole".
+        console = {"workspace": {"type": "special", "name": "special:qconsole",
+                                 "address": "special:qconsole"}}
+        scratchpad = {"workspace": {"type": "special", "name": "special:scratchpad",
+                                    "address": "special:scratchpad"}}
+        shown = napd.visible_workspaces([
+            {"activeWorkspace": {"id": 1, "name": "1"},
+             "specialWorkspace": {"type": "special", "name": "special:qconsole",
+                                  "address": "special:qconsole"}}])
+        self.assertTrue(napd.window_visible(console, shown))
+        self.assertFalse(napd.window_visible(scratchpad, shown))
+
+        hidden = napd.visible_workspaces([
+            {"activeWorkspace": {"id": 1, "name": "1"}, "specialWorkspace": {}}])
+        self.assertFalse(napd.window_visible(console, hidden))
+
 
 class BreathTests(unittest.TestCase):
     def test_breathe_interval_answers_before_the_dialog(self):

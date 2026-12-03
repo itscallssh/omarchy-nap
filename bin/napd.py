@@ -633,24 +633,35 @@ class Hyprland:
 
 
 def visible_workspaces(monitors):
-    ids = set()
+    visible = set()
     for mon in monitors or []:
         if mon.get("disabled"):
             continue
-        aw = mon.get("activeWorkspace") or {}
-        if "id" in aw:
-            ids.add(aw["id"])
-        sw = mon.get("specialWorkspace") or {}
-        if sw.get("id"):
-            ids.add(sw["id"])
-    return ids
+        for key in ("activeWorkspace", "specialWorkspace"):
+            ws = mon.get(key) or {}
+            # Normal workspaces have an id; special ones (quake console,
+            # scratchpad) only have a name/address such as
+            # "special:qconsole". Compare whatever each one exposes.
+            if ws.get("id"):
+                visible.add(ws["id"])
+            for field in ("name", "address"):
+                value = ws.get(field)
+                if value:
+                    visible.add(str(value))
+    return visible
 
 
-def window_visible(client, visible_ids):
+def window_visible(client, visible):
     if client.get("pinned"):
         return True
     ws = client.get("workspace") or {}
-    return ws.get("id") in visible_ids
+    if ws.get("id") in visible:
+        return True
+    for field in ("name", "address"):
+        value = ws.get(field)
+        if value and str(value) in visible:
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------
