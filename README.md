@@ -19,7 +19,7 @@ Chromium on workspace 3, Discord on 5 and Obsidian on 4 all keep burning CPU whi
   - serving other apps: a VPN or proxy (v2rayN, Nekoray, Hiddify, Clash Verge and others, found by their core such as xray, sing-box or mihomo, or by an open TUN device), or any app another app is connected to over localhost. It stays awake for 10 minutes after the last connection, because a frozen proxy would make the next request hang.
   - on your keep-awake list (terminals, editors, OBS, Steam and VMs are on it by default)
 - **Lets apps breathe.** A napping app is thawed for a quarter of a second every few seconds. That is often enough to answer Hyprland's "are you alive?" ping, so you never get a "not responding" dialog. It also keeps connections from timing out and lets messages arrive. If the dialog ever does appear, Nap wakes everything and breathes longer for ten minutes.
-- **Never leaves anything frozen.** When Nap stops, crashes, is turned off or is uninstalled, everything it froze is thawed. The service's `ExecStopPost` thaws from a record file even after a `kill -9`.
+- **Never leaves anything frozen.** When Nap stops, crashes, is turned off or is uninstalled, everything it froze is thawed. The record of what Nap froze is written to disk before each freeze, and an entry leaves it only once its thaw is confirmed, so the service's `ExecStopPost` (or the next start) can thaw everything even after a `kill -9` or a failed thaw. Each entry is bound to that cgroup's inode, so an app restarted at the same unit path never inherits an old freeze or thaw.
 
 ## The panel
 

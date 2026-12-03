@@ -346,7 +346,7 @@ class CrashRecovery(unittest.TestCase):
             fh.write("1")
         os.makedirs(napd.RUNTIME_DIR, exist_ok=True)
         with open(napd.FROZEN_RECORD, "w") as fh:
-            fh.write(unit + "\n/etc/passwd\n" + APP_SLICE + "/../../../evil\n")
+            fh.write("%s\t%d\n/etc/passwd\t1\n%s/../../../evil\t2\n" % (unit, os.stat(path).st_ino, APP_SLICE))
         env = dict(os.environ)
         subprocess.run([sys.executable, os.path.join(HERE, "..", "bin", "napd.py"), "--thaw-recorded"], env=env, check=True)
         with open(path + "/cgroup.freeze") as fh:

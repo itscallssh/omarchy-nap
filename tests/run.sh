@@ -11,4 +11,4 @@ if [[ ${NAP_TEST_CGROUP:-0} == 1 ]]; then
   done
   sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/user.slice
 fi
-python3 -m unittest -v test_smart test_napd test_instances test_serving
+python3 -m unittest -v test_smart test_napd test_instances test_serving test_recovery

@@ -34,7 +34,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import smart  # noqa: E402
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
@@ -360,6 +360,28 @@ class Cgroups:
         except OSError:
             return False
 
+    def ident(self, cg):
+        """The cgroup directory's inode. cgroupfs gives every new cgroup a new
+        one, so a unit recreated at the same path has a different ident."""
+        try:
+            return os.stat(os.path.join(self.root, cg.lstrip("/"))).st_ino
+        except OSError:
+            return None
+
+    def thaw_checked(self, cg, ident):
+        """Thaws the cgroup only if it is still the one we froze, and reports
+        whether nothing of ours is left frozen there. A cgroup that is gone,
+        or was replaced by another at the same path, needs nothing."""
+        if ident is None or self.ident(cg) != ident:
+            return True
+        self.set_frozen(cg, False)
+        try:
+            with open(self.fs(cg, "cgroup.freeze")) as fh:
+                return fh.read().strip() == "0"
+        except OSError:
+            # Unreadable: fine only if the cgroup itself is gone or replaced.
+            return self.ident(cg) != ident
+
     def set_frozen(self, cg, frozen):
         try:
             with open(self.fs(cg, "cgroup.freeze"), "w") as fh:
@@ -613,11 +635,65 @@ def short_title(title, names):
     return t[:80]
 
 
+def read_record(path=None):
+    """{cgroup path: ident} from the recovery record. Lines are
+    "path<TAB>inode"; an entry with a bad path or no inode is dropped, since
+    it can't be told apart from a new cgroup at the same path."""
+    entries = {}
+    try:
+        with open(path or FROZEN_RECORD) as fh:
+            for line in fh:
+                cg, _, ino = line.strip().partition("\t")
+                if not cg or Cgroups.unit_path(cg) != cg or not ino.isdigit():
+                    continue
+                entries[cg] = int(ino)
+    except OSError:
+        pass
+    return entries
+
+
+def write_record(entries, path=None):
+    """Writes the recovery record atomically, or removes it when empty.
+    Returns False when it could not be written."""
+    path = path or FROZEN_RECORD
+    try:
+        if not entries:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            return True
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh:
+            for cg in sorted(entries):
+                fh.write("%s\t%d\n" % (cg, entries[cg]))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        return True
+    except OSError as exc:
+        log("cannot write the recovery record:", exc)
+        return False
+
+
+def thaw_record(cg):
+    """Thaws every cgroup in the recovery record that is still the one we
+    froze. Entries that would not thaw stay in the record for the next try."""
+    left = {}
+    for path, ident in read_record().items():
+        if not cg.thaw_checked(path, ident):
+            left[path] = ident
+    write_record(left)
+    return left
+
+
 class App:
     """One app unit and what napd knows about it."""
 
-    def __init__(self, cg):
+    def __init__(self, cg, ident=None):
         self.cg = cg
+        self.ident = ident       # cgroup inode: which instance of the unit this is
         self.unit = cg.rsplit("/", 1)[-1]
         self.classes = []
         self.titles = []
@@ -684,6 +760,9 @@ class Napd:
         self.next_breath = 0.0
         self.awake_set = set()
         self.my_pid = os.getpid()
+        # Every cgroup we asked to freeze and have not seen thawed, by ident.
+        # It is written to the recovery record before each freeze.
+        self.frozen_by_us = {}
         self.stats = self._load_stats()
         self.status_note = ""
         self.last_state_write = 0.0
@@ -754,15 +833,7 @@ class Napd:
             log("cannot save stats:", exc)
 
     def record_frozen(self):
-        paths = sorted(a.cg for a in self.apps.values() if a.napping)
-        try:
-            os.makedirs(RUNTIME_DIR, exist_ok=True)
-            tmp = FROZEN_RECORD + ".tmp"
-            with open(tmp, "w") as fh:
-                fh.write("\n".join(paths) + ("\n" if paths else ""))
-            os.replace(tmp, FROZEN_RECORD)
-        except OSError as exc:
-            log("cannot record frozen units:", exc)
+        return write_record(dict(self.frozen_by_us))
 
     # ---------------- freezing
 
@@ -784,7 +855,21 @@ class Napd:
         if not ok:
             app.reason = why
             return False
+        ident = self.cg.ident(app.cg)
+        if ident is None or ident != app.ident:
+            app.reason = "error"
+            return False
+        # Write-ahead: the recovery record names the cgroup before it is
+        # frozen, so a crash at any point leaves a way to thaw it.
+        self.frozen_by_us[app.cg] = ident
+        if not self.record_frozen():
+            del self.frozen_by_us[app.cg]
+            app.reason = "error"
+            return False
         if not self.cg.set_frozen(app.cg, True):
+            if self.cg.thaw_checked(app.cg, ident):
+                del self.frozen_by_us[app.cg]
+                self.record_frozen()
             app.reason = "error"
             return False
         app.napping = True
@@ -792,26 +877,45 @@ class Napd:
         app.nap_cpu_used = 0.0
         self.stats["todayNaps"] = int(self.stats.get("todayNaps", 0)) + 1
         self.habits.napped(app.key)
-        self.record_frozen()
         log("napping", app.name, app.unit)
         return True
 
     def thaw(self, app, why=""):
         if not app.napping:
             return
-        self.cg.set_frozen(app.cg, False)
+        self.release(app.cg, app.ident)
         app.napping = False
         app.napped_since = None
         app.hidden_since = None if app.visible else self.clock()
-        self.record_frozen()
         log("woke", app.name, why)
+
+    def release(self, cg, ident):
+        """Thaws a cgroup we froze. Its record entry is dropped only once the
+        thaw is confirmed; one that fails stays and is retried every tick."""
+        if self.cg.thaw_checked(cg, ident):
+            if self.frozen_by_us.get(cg) == ident:
+                del self.frozen_by_us[cg]
+                self.record_frozen()
+            return True
+        log("could not thaw", cg, "- will retry")
+        self.frozen_by_us[cg] = ident
+        self.record_frozen()
+        return False
+
+    def retry_thaws(self):
+        """Retries thaws that failed, for cgroups no app is napping in."""
+        with self.lock:
+            napping = {a.cg for a in self.apps.values() if a.napping}
+            for cg, ident in list(self.frozen_by_us.items()):
+                if cg not in napping:
+                    self.release(cg, ident)
 
     def thaw_all(self, why="stop"):
         with self.lock:
             for app in list(self.apps.values()):
                 if app.napping:
                     self.thaw(app, why)
-            self.record_frozen()
+            self.retry_thaws()
 
     # ---------------- reading the desktop
 
@@ -870,8 +974,17 @@ class Napd:
         with self.lock:
             for unit, entry in seen.items():
                 app = self.apps.get(unit)
+                ident = self.cg.ident(unit)
+                if app is not None and app.ident != ident:
+                    # The unit was recreated at the same path. Nothing the old
+                    # instance had (its nap, its timers) applies to the new
+                    # one, and the new one must never be thawed or frozen on
+                    # the old one's behalf.
+                    if self.frozen_by_us.get(unit) == app.ident:
+                        self.release(unit, app.ident)
+                    app = None
                 if app is None:
-                    app = self.apps[unit] = App(unit)
+                    app = self.apps[unit] = App(unit, ident)
                 app.classes = entry["classes"]
                 app.titles = entry["titles"]
                 app.windows = entry["count"]
@@ -1055,11 +1168,14 @@ class Napd:
         if not napping:
             return
         for app in napping:
-            self.cg.set_frozen(app.cg, False)
+            if self.cg.ident(app.cg) == app.ident:
+                self.cg.set_frozen(app.cg, False)
         self.stop.wait(self.cfg["breatheMs"] * scale / 1000.0)
         with self.lock:
             for app in napping:
-                if app.napping and self.apps.get(app.cg) is app:
+                # Its record entry stays in place for the whole breath.
+                if (app.napping and self.apps.get(app.cg) is app
+                        and self.cg.ident(app.cg) == app.ident):
                     self.cg.set_frozen(app.cg, True)
 
     # ---------------- events
@@ -1454,19 +1570,9 @@ class Napd:
     # ---------------- main loop
 
     def recover(self):
-        """Thaws anything an earlier napd froze but never got to thaw."""
-        try:
-            with open(FROZEN_RECORD) as fh:
-                paths = [p.strip() for p in fh if p.strip()]
-        except OSError:
-            return
-        for path in paths:
-            if Cgroups.unit_path(path) == path and self.cg.exists(path):
-                self.cg.set_frozen(path, False)
-        try:
-            os.unlink(FROZEN_RECORD)
-        except OSError:
-            pass
+        """Thaws anything an earlier napd froze but never got to thaw. What
+        won't thaw yet is kept and retried with the rest."""
+        self.frozen_by_us.update(thaw_record(self.cg))
 
     def run(self):
         os.makedirs(RUNTIME_DIR, mode=0o700, exist_ok=True)
@@ -1506,6 +1612,7 @@ class Napd:
                 if now - self.last_option_read >= 60:
                     self.last_option_read = now
                     self.read_options()
+                self.retry_thaws()
                 self.breathe()
                 self.write_state()
                 if now - last_stats_save >= 60:
@@ -1519,28 +1626,17 @@ class Napd:
             self.save_stats()
             self.save_habits()
             self.write_stopped_state()
-            try:
-                os.unlink(FROZEN_RECORD)
-            except OSError:
-                pass
+            # The record is removed only when every thaw was confirmed; what
+            # is left is thawed by ExecStopPost or the next start.
+            self.record_frozen()
         return 0
 
 
 def thaw_recorded():
     """Last-resort thaw from the record file; the unit's ExecStopPost runs it."""
-    cg = Cgroups()
-    try:
-        with open(FROZEN_RECORD) as fh:
-            paths = [p.strip() for p in fh if p.strip()]
-    except OSError:
-        paths = []
-    for path in paths:
-        if Cgroups.unit_path(path) == path and cg.exists(path):
-            cg.set_frozen(path, False)
-    try:
-        os.unlink(FROZEN_RECORD)
-    except OSError:
-        pass
+    left = thaw_record(Cgroups())
+    if left:
+        log("still frozen after recovery:", ", ".join(sorted(left)))
     try:
         write_json_atomic(STATE_PATH, {"version": VERSION, "running": False, "updatedAt": int(time.time())})
     except OSError:

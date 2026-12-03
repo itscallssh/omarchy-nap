@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.1 (2026-12-03)
+
+Recovery fixes from the marketplace review.
+
+- The recovery record is written (and synced) before a cgroup is frozen. If it can't be written, nothing is frozen.
+- A thaw is checked by reading `cgroup.freeze` back. An entry leaves the record only once its thaw is confirmed; a failed thaw stays recorded and is retried every tick, on stop, by `ExecStopPost` and on the next start.
+- Freeze and recovery state is bound to the cgroup's inode as well as its path. A unit recreated at the same path starts fresh: it is never frozen, thawed or timed on behalf of the instance before it. Record entries without an inode are ignored.
+- New tests in `tests/test_recovery.py`.
+
 ## 1.4.0 (2026-12-03)
 
 Apps other apps depend on stay awake.
