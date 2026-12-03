@@ -35,7 +35,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import smart  # noqa: E402
 
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")

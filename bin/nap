@@ -338,7 +338,16 @@ def proof(seconds=10):
         out = subprocess.run(["systemctl", "--user", "show", "-p", "ControlGroup", "--value", app["id"]],
                              capture_output=True, text=True, check=False).stdout.strip()
         if out:
-            rows.append((app, out, _cpu_usec(out)))
+            rows.append([app, out, None])
+    # A nap that has just started may still be settling: wait until the
+    # kernel says it is frozen before the first reading, or the CPU it used
+    # on its way to sleep would be counted.
+    deadline = time.time() + 3
+    while time.time() < deadline and any(
+            r[0]["status"] == "napping" and "frozen 1" not in (_cg_read(r[1], "cgroup.events") or "") for r in rows):
+        time.sleep(0.1)
+    for r in rows:
+        r[2] = _cpu_usec(r[1])
     if not rows:
         print("No apps to measure.")
         return 0
@@ -355,7 +364,7 @@ def proof(seconds=10):
         print("%-24s %-9s %-7s %s" % (label[:24], app["status"], frozen, used))
         if app["status"] == "napping" and (frozen != "yes" or (before is not None and after is not None and after != before)):
             bad += 1
-    napping = sum(1 for a, _, _ in rows if a["status"] == "napping")
+    napping = sum(1 for a, _c, _b in rows if a["status"] == "napping")
     if not napping:
         print("Nothing is napping right now. Hide an app (or run nap now APP) and try again.")
     elif bad:

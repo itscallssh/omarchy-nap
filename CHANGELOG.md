@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.7
+
+- `nap proof` waits until a fresh nap is fully frozen before its first reading.
+
 ## 1.4.6
 
 - `nap proof`: measures each app's real CPU use for a few seconds straight from the kernel, and whether it is frozen.
