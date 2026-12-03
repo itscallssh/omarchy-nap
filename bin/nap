@@ -180,7 +180,18 @@ def setup():
     code = systemctl("enable", "--now", UNIT_NAME)
     if code == 0:
         systemctl("restart", UNIT_NAME)
-        print("Nap is on. Apps you haven't looked at for 5 minutes will nap.")
+        # Say what the service really uses, not a default: ask it once it's up.
+        minutes = None
+        for _ in range(30):
+            reply = send({"cmd": "status"})
+            if reply and reply.get("ok"):
+                minutes = reply["state"].get("napAfterMinutes")
+                break
+            time.sleep(0.1)
+        if minutes is None:
+            print("Nap is on.")
+        else:
+            print("Nap is on. Apps you haven't looked at for %g min will nap." % minutes)
     return code
 
 
@@ -297,6 +308,9 @@ def doctor(quiet=False):
 
 
 def main(argv):
+    if os.geteuid() == 0 and len(argv) > 1 and argv[1] not in ("-h", "--help", "help"):
+        print("nap: don't run nap with sudo. Nap runs as you, as a systemd user service; run it again without sudo.", file=sys.stderr)
+        return 1
     if len(argv) < 2 or argv[1] in ("-h", "--help", "help"):
         print(__doc__.strip())
         return 0

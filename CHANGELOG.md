@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.5
+
+- Web apps show their site (x.com) instead of the raw class (chrome-x.com__-Default); the class still works as a selector.
+- `nap setup` says the wait you really set, not a fixed 5 minutes.
+- nap refuses to run under sudo, with a clear message.
+- README: update with `--yes`.
+
 ## 1.4.4 (2026-12-03)
 
 - The record is reconciled before it is rewritten. Suppose it can't be read at startup: the daemon then writes nothing over it and freezes nothing. On the first read that works, every saved entry is merged into what the daemon tracks, and the daemon thaws and retries those entries. Only after that may the record be rewritten.

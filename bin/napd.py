@@ -739,6 +739,17 @@ def tcp_rx_by_pid():
 # The daemon
 
 
+def web_app_name(cls):
+    """Chromium web apps get classes like chrome-x.com__-Default or
+    brave-app.slack.com__client-Profile_1: show the site, x.com or
+    app.slack.com. The full class still works as a selector."""
+    m = re.match(r"^(?:chrome|chromium|brave|msedge|vivaldi)-([^_]+?)__.*$", cls or "")
+    if not m:
+        return cls
+    host = re.sub(r"^www\.", "", m.group(1))
+    return host or cls
+
+
 def short_title(title, names):
     """A window title without the app's own name on its end: "notes.pdf - Folio"
     reads "notes.pdf". Empty when the title is only the app's name."""
@@ -964,7 +975,7 @@ class App:
     @property
     def name(self):
         if self.classes:
-            return self.classes[0]
+            return web_app_name(self.classes[0])
         unit = self.unit
         unit = re.sub(r"^app-(Hyprland-|hyprland-)?", "", unit)
         unit = re.sub(r"(@[^.]*)?\.(scope|service)$", "", unit)
