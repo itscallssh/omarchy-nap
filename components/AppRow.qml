@@ -24,6 +24,9 @@ CursorSurface {
   property string napTip: ""
   property string neverTip: ""
   property string allowTip: ""
+  property string goTip: ""
+  property string instanceText: ""   // "2" when several of this app are open
+  property string workspaceText: ""  // "3" or "3, 5"
 
   readonly property bool napping: app.status === "napping"
   readonly property bool waiting: app.status === "waiting"
@@ -32,6 +35,7 @@ CursorSurface {
 
   signal primaryAction()
   signal neverToggled()
+  signal goRequested()
   signal hovered(bool isHovered)
 
   hasCursor: rowCursor
@@ -171,17 +175,105 @@ CursorSurface {
     anchors.verticalCenter: parent.verticalCenter
     spacing: Style.space(2)
 
-    Text {
+    // Name, then what tells it apart: its number when several are open,
+    // its workspace, and the window's title.
+    Item {
+      id: nameLine
       width: parent.width
-      horizontalAlignment: Text.AlignLeft
-      textFormat: Text.PlainText
-      text: root.app.name || ""
-      color: root.foreground
-      opacity: root.onScreen ? 0.8 : 1
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.body
-      font.bold: true
-      elide: Text.ElideRight
+      implicitHeight: nameText.implicitHeight
+
+      Text {
+        id: nameText
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(implicitWidth, parent.width * 0.6)
+        horizontalAlignment: Text.AlignLeft
+        textFormat: Text.PlainText
+        text: root.app.name || ""
+        color: root.foreground
+        opacity: root.onScreen ? 0.8 : 1
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+        font.bold: true
+        elide: Text.ElideRight
+      }
+
+      Rectangle {
+        id: instanceChip
+        anchors.left: nameText.right
+        anchors.leftMargin: visible ? Style.space(4) : 0
+        anchors.verticalCenter: parent.verticalCenter
+        visible: root.instanceText !== ""
+        width: visible ? Math.max(height, instanceLabel.implicitWidth + Style.space(8)) : 0
+        height: instanceLabel.implicitHeight + Style.space(2)
+        radius: height / 2
+        color: root.accent
+
+        Text {
+          id: instanceLabel
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: root.instanceText
+          color: Commons.Color.background
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+          font.features: { "tnum": 1 }
+        }
+      }
+
+      Rectangle {
+        id: wsChip
+        anchors.left: instanceChip.right
+        anchors.leftMargin: visible ? Style.space(4) : 0
+        anchors.verticalCenter: parent.verticalCenter
+        visible: root.workspaceText !== ""
+        width: visible ? wsRow.implicitWidth + Style.space(8) : 0
+        height: wsRow.implicitHeight + Style.space(2)
+        radius: Math.min(height / 2, Math.max(Style.cornerRadius, Style.space(4)))
+        color: "transparent"
+        border.width: 1
+        border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
+
+        Row {
+          id: wsRow
+          anchors.centerIn: parent
+          spacing: Style.space(3)
+
+          Text {
+            textFormat: Text.PlainText
+            // md-view_grid_outline
+            text: "\u{F11D9}"
+            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.55)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: root.workspaceText
+            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.75)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.features: { "tnum": 1 }
+          }
+        }
+      }
+
+      Text {
+        anchors.left: wsChip.right
+        anchors.leftMargin: Style.space(6)
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        visible: (root.app.title || "") !== "" && width > Style.space(24)
+        horizontalAlignment: Text.AlignLeft
+        textFormat: Text.PlainText
+        text: root.app.title || ""
+        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.5)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
     }
 
     Item {
@@ -260,6 +352,17 @@ CursorSurface {
     anchors.rightMargin: Style.space(6)
     anchors.verticalCenter: parent.verticalCenter
     spacing: Style.space(2)
+
+    PanelActionButton {
+      // Jump to its window; it wakes on the way.
+      visible: !root.onScreen
+      // md-arrow_top_right
+      iconText: "\u{F005C}"
+      tooltipText: root.goTip
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      onClicked: root.goRequested()
+    }
 
     PanelActionButton {
       // Wake a napping app, or put a hidden one to sleep now.

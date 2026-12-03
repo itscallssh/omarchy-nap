@@ -29,6 +29,7 @@ Click the moon in the bar. The panel is a square with three tabs, and you can sw
   - Falling asleep: a live countdown, a progress bar, and the reason when the wait was changed ("heavy on CPU", "you come back often").
   - Asleep: how long the app has slept and the CPU time it has saved.
   - Awake: why the app is awake, with an icon, and its background CPU use.
+- **Several of one app.** Every row shows the app's workspace and the title of its window, so you can tell `thesis.pdf` on workspace 3 from `notes.pdf` on workspace 6. When two or more copies of an app are open, each gets a number badge (1, 2, …), ordered by workspace, and each naps and wakes on its own. The arrow button (or `g`) jumps straight to that window, and it wakes on the way.
 - **Insights** shows the CPU time saved today and in total, the naps today, a 24-hour chart (hover a bar to see that hour), and what Nap has learned about each app.
 - **Settings** has smart mode, the base wait, which activities keep an app awake, and a button to forget everything Nap has learned.
 
@@ -81,6 +82,7 @@ This installs and starts a systemd user service, `omarchy-nap.service`, which ru
 nap status [--json]      what is napping, waiting and held awake
 nap wake [APP|all]       wake an app (or all) and keep it up for a while
 nap now APP              put a hidden app to sleep right away
+nap go APP               jump to an app's window (it wakes on the way)
 nap never CLASS          never nap this window class
 nap allow CLASS          let this window class nap again
 nap pause [MINUTES]      stop napping for a while (default 60)
@@ -91,6 +93,17 @@ nap setup                install and start the background service
 nap uninstall            stop and remove the background service
 nap doctor               check that this machine can run Nap
 ```
+
+`APP` can be:
+
+- a name or a window class, such as `folio`, for every copy of it;
+- `folio#2` for the second copy (the number shown in the panel and in `nap status`);
+- `folio@3` for the copy on workspace 3, or `@3` for everything on workspace 3;
+- a unit id from `nap status --json`.
+
+`nap go folio` asks which one when two are open.
+
+An app that runs all its windows from one process (most browsers, for example) is one app to Nap: the kernel freezes processes, not windows. It naps only when none of its windows is on screen, and its row lists every workspace it has a window on. Two copies started separately are separate apps and are numbered.
 
 To open the panel from a key binding, call `omarchy-shell io.github.itscallssh.nap toggle`.
 

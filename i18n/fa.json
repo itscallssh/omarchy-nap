@@ -71,7 +71,7 @@
   "meta.cpu": "%1٪ CPU",
   "chart.hover": "ساعت %1، %2 ذخیره",
   "chart.peak": "بیشترین: %1",
-  "hint.keys": "تب h و l، حرکت j و k، Enter، w بیدار همه، p توقف، s هوشمند",
+  "hint.keys": "تب h و l، حرکت j و k، Enter، g برو، w بیدار همه، p توقف، s هوشمند",
   "smart.badge": "هوشمند",
   "tab.apps": "برنامه‌ها",
   "tab.insights": "آمار",
@@ -111,5 +111,6 @@
   "keep.screenShare": "صفحه را به اشتراک می‌گذارد",
   "keep.downloads": "دانلود می‌کند",
   "keep.clipboard": "کلیپ‌بورد دست اوست",
-  "action.forget": "پاک کردن آموخته‌ها"
+  "action.forget": "پاک کردن آموخته‌ها",
+  "action.go": "برو سراغ پنجره"
 }

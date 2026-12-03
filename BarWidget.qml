@@ -307,6 +307,22 @@ Panel {
     command(app.status === "napping" ? ["wake", app.id] : ["now", app.id])
   }
 
+  function goTo(app) {
+    if (!app || !app.id) return
+    command(["go", app.id])
+    root.close()
+  }
+
+  function workspacesText(app) {
+    if (!app || !app.workspaces || app.workspaces.length === 0) return ""
+    var out = []
+    for (var i = 0; i < app.workspaces.length && i < 3; i++) {
+      var w = app.workspaces[i]
+      out.push(/^[0-9]+$/.test(w) ? fmt(Number(w)) : w.replace(/^special:/, ""))
+    }
+    return out.join(", ") + (app.workspaces.length > 3 ? "…" : "")
+  }
+
   function toggleNever(app) {
     if (!app) return
     command([app.never ? "allow" : "never", app.klass || app.name])
@@ -422,6 +438,8 @@ Panel {
         else if (text === "w") root.command(["wake", "all"])
         else if (text === "p") root.togglePause()
         else if (text === "s") root.command(["set", "smart", root.napState.smart ? "false" : "true"])
+        else if (text === "g" && root.cursorOn("app"))
+          root.goTo(root.apps[root.targets[root.cursor].index])
         else if (text === "n" && root.cursorOn("app"))
           root.toggleNever(root.apps[root.targets[root.cursor].index])
       }
@@ -811,6 +829,10 @@ Panel {
               napTip: strings.t("action.napNow")
               neverTip: strings.t("action.never")
               allowTip: strings.t("action.allow")
+              goTip: strings.t("action.go")
+              instanceText: data.instances > 1 ? root.fmt(data.instance) : ""
+              workspaceText: root.workspacesText(data)
+              onGoRequested: root.goTo(row.data)
               onHovered: function(isHovered) { if (isHovered) { root.cursorActive = true; root.cursor = row.index + 2 } }
               onPrimaryAction: root.primaryFor(row.data)
               onNeverToggled: root.toggleNever(row.data)

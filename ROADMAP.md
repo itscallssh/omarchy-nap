@@ -22,7 +22,7 @@
 - [x] 1.2: shorter waits on battery, read from `/sys/class/power_supply`
 - [x] 1.2: lifetime total in Insights
 
-## 1.3: smarter keep-awake
+## 1.4: smarter keep-awake
 
 - [ ] Manual per-app wait times ("Discord after 2 minutes, Chromium after 15"), on top of the learned ones
 - [ ] Recognize a running build or test in an editor's terminal by its CPU pattern, so editors can leave the default keep-awake list
@@ -30,7 +30,7 @@
 - [ ] Gamescope and Steam game detection, so games never nap even when they're windowed
 - [ ] Keep awake while a file in the app is uploading (outgoing traffic, not only downloads)
 
-## 1.4: battery and power
+## 1.5: battery and power
 
 - [ ] Estimated battery minutes saved, from RAPL package power where available
 - [ ] A "deep nap" mode on battery: longer breaths for apps that have been asleep for an hour

@@ -34,7 +34,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import smart  # noqa: E402
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
@@ -518,6 +518,22 @@ def tcp_rx_by_pid():
 # The daemon
 
 
+def short_title(title, names):
+    """A window title without the app's own name on its end: "notes.pdf - Folio"
+    reads "notes.pdf". Empty when the title is only the app's name."""
+    t = " ".join(str(title or "").split())
+    low = [str(n).lower() for n in names if n]
+    for sep in (" — ", " – ", " - ", " | ", " · "):
+        if sep in t:
+            head, tail = t.rsplit(sep, 1)
+            if tail.strip().lower() in low or any(n in tail.lower() for n in low if len(n) > 3):
+                t = head
+                break
+    if t.lower() in low:
+        return ""
+    return t[:80]
+
+
 class App:
     """One app unit and what napd knows about it."""
 
@@ -529,6 +545,7 @@ class App:
         self.windows = 0
         self.workspaces = []
         self.window_pids = set()
+        self.wins = []           # [{address, ws, wsId, title, visible}] per window
         self.visible = False
         self.hidden_since = None
         self.napping = False
@@ -748,7 +765,7 @@ class Napd:
             unit = Cgroups.unit_path(self.cg.cgroup_of(pid))
             if not unit:
                 continue
-            entry = seen.setdefault(unit, {"classes": [], "titles": [], "visible": False, "count": 0, "ws": [], "pids": set()})
+            entry = seen.setdefault(unit, {"classes": [], "titles": [], "visible": False, "count": 0, "ws": [], "pids": set(), "wins": []})
             klass = str(client.get("class") or client.get("initialClass") or "")[:120]
             if klass and klass not in entry["classes"]:
                 entry["classes"].append(klass)
@@ -759,8 +776,16 @@ class Napd:
             name = str(ws.get("name", ws.get("id", "")))[:40]
             if name and name not in entry["ws"]:
                 entry["ws"].append(name)
-            if window_visible(client, vis_ids):
+            on = window_visible(client, vis_ids)
+            if on:
                 entry["visible"] = True
+            try:
+                ws_id = int(ws.get("id", 0))
+            except (TypeError, ValueError):
+                ws_id = 0
+            if len(entry["wins"]) < 16:
+                entry["wins"].append({"address": str(client.get("address") or "")[:40], "ws": name, "wsId": ws_id,
+                                      "title": str(client.get("title") or "")[:200], "visible": on})
 
         with self.lock:
             for unit, entry in seen.items():
@@ -772,6 +797,7 @@ class Napd:
                 app.windows = entry["count"]
                 app.workspaces = entry["ws"]
                 app.window_pids = entry["pids"]
+                app.wins = entry["wins"]
                 app.seen = now
                 was_visible = app.visible
                 app.visible = entry["visible"]
@@ -1013,11 +1039,54 @@ class Napd:
         self.cfg = cfg
         self.cfg_mtime = self._mtime(CONFIG_PATH)
 
-    def find(self, key):
+    def instances(self):
+        """Number the apps that share a name, so two Folios read Folio 1 and
+        Folio 2. Order is by workspace, then by unit, so numbers stay put."""
+        groups = {}
         for app in self.apps.values():
-            if key in (app.unit, app.cg) or key.lower() == app.name.lower():
-                return app
-        return None
+            groups.setdefault(app.name.lower(), []).append(app)
+        out = {}
+        for same in groups.values():
+            same.sort(key=lambda a: (min([w["wsId"] for w in a.wins] or [1 << 30]), a.unit))
+            for i, app in enumerate(same):
+                out[app.unit] = (i + 1, len(same))
+        return out
+
+    def find_all(self, key):
+        """Apps a selector names: a unit id, NAME, NAME#N (its number),
+        NAME@WS or @WS (by workspace). Names match the class too."""
+        key = str(key or "").strip()
+        if not key:
+            return []
+        for app in self.apps.values():
+            if key in (app.unit, app.cg):
+                return [app]
+        name, num, ws = key, None, None
+        m = re.match(r"^(.*?)(?:#(\d+))?(?:@(.+))?$", key)
+        if m:
+            name, num, ws = m.group(1), m.group(2), m.group(3)
+        name = name.lower()
+        numbers = self.instances()
+        out = []
+        for app in self.apps.values():
+            if name and name != app.name.lower() and name not in [c.lower() for c in app.classes]:
+                continue
+            if num is not None and numbers.get(app.unit, (0, 0))[0] != int(num):
+                continue
+            if ws is not None and ws not in app.workspaces:
+                continue
+            out.append(app)
+        out.sort(key=lambda a: numbers.get(a.unit, (0, 0)))
+        return out
+
+    def label(self, app, numbers=None):
+        numbers = numbers if numbers is not None else self.instances()
+        n, total = numbers.get(app.unit, (1, 1))
+        return "%s#%d" % (app.name, n) if total > 1 else app.name
+
+    def find(self, key):
+        found = self.find_all(key)
+        return found[0] if len(found) == 1 else None
 
     def handle(self, msg):
         reply = self._handle(msg)
@@ -1042,23 +1111,40 @@ class Napd:
                             self.thaw(app, "asked")
                         app.woken_until = now + self.cfg["napAfterMinutes"] * 60.0
                     return {"ok": True}
-                app = self.find(str(arg))
-                if not app:
+                found = self.find_all(arg)
+                if not found:
                     return {"ok": False, "error": "no such app"}
-                self.thaw(app, "asked")
-                app.woken_until = now + self.cfg["napAfterMinutes"] * 60.0
-                app.hidden_since = None if app.visible else now
-                return {"ok": True}
+                for app in found:
+                    self.thaw(app, "asked")
+                    app.woken_until = now + self.cfg["napAfterMinutes"] * 60.0
+                    app.hidden_since = None if app.visible else now
+                return {"ok": True, "apps": [self.label(a) for a in found]}
             if cmd == "nap":
-                app = self.find(str(arg or ""))
-                if not app:
+                found = self.find_all(arg)
+                if not found:
                     return {"ok": False, "error": "no such app"}
-                if app.visible:
+                hidden = [a for a in found if not a.visible]
+                if not hidden:
                     return {"ok": False, "error": "on screen"}
-                app.woken_until = 0.0
-                app.forced_until = now + 10
+                for app in hidden:
+                    app.woken_until = 0.0
+                    app.forced_until = now + 10
                 self.dirty.set()
-                return {"ok": True}
+                return {"ok": True, "apps": [self.label(a) for a in hidden]}
+            if cmd == "go":
+                found = self.find_all(arg)
+                if not found:
+                    return {"ok": False, "error": "no such app"}
+                if len(found) > 1:
+                    return {"ok": False, "error": "which one? " + ", ".join(
+                        "%s (workspace %s)" % (self.label(a), ", ".join(a.workspaces) or "?") for a in found)}
+                app = found[0]
+                wins = [w for w in app.wins if w["address"]]
+                if not wins:
+                    return {"ok": False, "error": "no window"}
+                # Its hidden window first: that is the one being looked for.
+                wins.sort(key=lambda w: w["visible"])
+                return {"ok": True, "address": wins[0]["address"], "app": self.label(app)}
             if cmd in ("never", "allow"):
                 klass = str(arg or "").strip()[:200]
                 if not klass:
@@ -1176,7 +1262,9 @@ class Napd:
         wait = self.cfg["napAfterMinutes"] * 60.0
         never = self.cfg["neverNap"]
         apps = []
+        numbers = self.instances()
         for app in self.apps.values():
+            n, total = numbers.get(app.unit, (1, 1))
             if app.napping:
                 status = "napping"
             elif app.visible:
@@ -1198,6 +1286,9 @@ class Napd:
                 "klass": (app.classes[0] if app.classes else "")[:120],
                 "windows": app.windows,
                 "workspaces": app.workspaces[:12],
+                "instance": n,
+                "instances": total,
+                "title": short_title(next((w["title"] for w in app.wins if not w["visible"]), app.titles[0] if app.titles else ""), app.classes + [app.name]),
                 "status": status,
                 "reason": app.reason if status == "held" else "",
                 "napAt": nap_at,

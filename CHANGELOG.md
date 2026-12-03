@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 (2026-12-03)
+
+Telling copies of one app apart.
+
+- Each row shows its workspace and its window's title ("thesis.pdf"), without the app's name repeated.
+- Copies of the same app get a number badge, ordered by workspace, in the panel and in `nap status`.
+- New selectors for `nap wake`, `nap now` and `nap go`: `NAME#2`, `NAME@3` and `@3`. A plain name means every copy.
+- New `nap go APP`, an arrow button on each row, and the `g` key jump to the app's hidden window, using the same dispatcher Omarchy uses.
+
 ## 1.2.0 (2026-12-03)
 
 Smart mode and a square panel.

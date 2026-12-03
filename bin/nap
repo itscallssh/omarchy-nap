@@ -4,6 +4,11 @@
   nap status [--json]      what is napping, waiting and held awake
   nap wake [APP|all]       wake an app (or all) and keep it up for a while
   nap now APP              put a hidden app to sleep right away
+  nap go APP               jump to an app's window (it wakes on the way)
+
+  APP is a name or window class (every window of it), NAME#2 (the second
+  one when several are open), NAME@3 or @3 (what is on workspace 3).
+  nap status lists each one with its number.
   nap never CLASS          never nap this window class
   nap allow CLASS          let this window class nap again
   nap pause [MINUTES]      stop napping for a while (default 60)
@@ -52,7 +57,7 @@ def send(msg):
         s.close()
 
 
-def need(msg):
+def need(msg, verb=None):
     reply = send(msg)
     if reply is None:
         print("nap: the Nap service isn't running. Start it with: nap setup", file=sys.stderr)
@@ -60,7 +65,32 @@ def need(msg):
     if not reply.get("ok"):
         print("nap: " + str(reply.get("error", "failed")), file=sys.stderr)
         return 1
+    if verb and len(reply.get("apps") or []) > 1:
+        print("%s %s" % (verb, ", ".join(reply["apps"])))
     return 0
+
+
+def go(target):
+    reply = send({"cmd": "go", "arg": target})
+    if reply is None:
+        print("nap: the Nap service isn't running. Start it with: nap setup", file=sys.stderr)
+        return 3
+    if not reply.get("ok"):
+        print("nap: " + str(reply.get("error", "failed")), file=sys.stderr)
+        return 1
+    addr = reply["address"]
+    # Omarchy's own way: the Lua dispatcher, then the classic one.
+    lua = 'hl.dsp.focus({ window = "address:%s" })' % addr
+    for cmd in (["hyprctl", "dispatch", lua], ["hyprctl", "dispatch", "focuswindow", "address:" + addr]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        said = (out.stdout + out.stderr).lower()
+        if out.returncode == 0 and not any(w in said for w in ("error", "invalid", "unknown", "not found")):
+            return 0
+    print("nap: Hyprland didn't focus %s" % reply.get("app", target), file=sys.stderr)
+    return 1
 
 
 def fmt_duration(seconds):
@@ -99,7 +129,14 @@ def status(as_json):
             what = "awake: %s" % app["reason"]
         else:
             what = "on screen"
-        print("  %-28s %s" % (app["name"][:28], what))
+        label = app["name"]
+        if app.get("instances", 1) > 1:
+            label += "#%d" % app.get("instance", 1)
+        where = ""
+        if app.get("workspaces"):
+            where = "@" + ",".join(app["workspaces"][:4])
+        title = app.get("title") or ""
+        print("  %-22s %-8s %-24s %s" % (label[:22], where[:8], what, title[:40]))
     return 0
 
 
@@ -182,12 +219,17 @@ def main(argv):
     if cmd == "status":
         return status("--json" in args)
     if cmd == "wake":
-        return need({"cmd": "wake", "arg": args[0] if args else "all"})
+        return need({"cmd": "wake", "arg": args[0] if args else "all"}, "woke")
     if cmd == "now":
         if not args:
             print("nap: which app?", file=sys.stderr)
             return 2
-        return need({"cmd": "nap", "arg": args[0]})
+        return need({"cmd": "nap", "arg": args[0]}, "napping")
+    if cmd == "go":
+        if not args:
+            print("nap: which app?", file=sys.stderr)
+            return 2
+        return go(args[0])
     if cmd in ("never", "allow"):
         if not args:
             print("nap: which window class?", file=sys.stderr)

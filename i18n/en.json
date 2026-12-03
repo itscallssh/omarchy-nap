@@ -71,7 +71,7 @@
   "meta.cpu": "%1% CPU",
   "chart.hover": "%1 · %2 saved",
   "chart.peak": "Peak %1",
-  "hint.keys": "h l tabs · j k move · Enter · w wake all · p pause · s smart",
+  "hint.keys": "h l tabs · j k move · Enter · g go · w wake all · p pause · s smart",
   "smart.badge": "Smart",
   "tab.apps": "Apps",
   "tab.insights": "Insights",
@@ -111,5 +111,6 @@
   "keep.screenShare": "Sharing the screen",
   "keep.downloads": "Downloading",
   "keep.clipboard": "Holding the clipboard",
-  "action.forget": "Forget what Nap learned"
+  "action.forget": "Forget what Nap learned",
+  "action.go": "Go to window"
 }

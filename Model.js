@@ -73,7 +73,10 @@ function parseState(raw) {
       backgroundCpu: clampInt(a.backgroundCpu, 0, 6400, 0),
       never: a.never === true,
       waitSeconds: clampInt(a.waitSeconds, 0, 86400, 0),
-      factors: cleanFactors(a.factors)
+      factors: cleanFactors(a.factors),
+      instance: clampInt(a.instance, 1, 999, 1),
+      instances: clampInt(a.instances, 1, 999, 1),
+      title: cleanText(a.title, 80)
     })
   }
   var keep = data.keepAwake && typeof data.keepAwake === "object" ? data.keepAwake : {}
