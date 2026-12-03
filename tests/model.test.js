@@ -1,0 +1,95 @@
+// node tests/model.test.js
+const fs = require("fs")
+const path = require("path")
+const assert = require("assert")
+
+const src = fs.readFileSync(path.join(__dirname, "..", "Model.js"), "utf8").replace(".pragma library", "")
+const M = new Function(src + "\nreturn { parseState, shortDuration, clock, waitProgress, mode, bars, cursorTargets, moveCursor, cleanText }")()
+
+let passed = 0
+function test(name, fn) { fn(); passed++; console.log("ok - " + name) }
+
+test("garbage is a stopped daemon", () => {
+  assert.deepStrictEqual(M.parseState(""), { running: false })
+  assert.deepStrictEqual(M.parseState("{"), { running: false })
+  assert.deepStrictEqual(M.parseState("[]"), { running: false })
+  assert.deepStrictEqual(M.parseState('{"running":"yes"}'), { running: false })
+})
+
+test("state is bounded and cleaned", () => {
+  const apps = []
+  for (let i = 0; i < 200; i++) apps.push({ name: "x".repeat(500) + "\n\u0007", status: "evil", reason: "rm -rf", windows: 1e9, napAt: -5, workspaces: new Array(50).fill("w") })
+  const s = M.parseState(JSON.stringify({ running: true, apps, hours: [1, "2", null, -4], napAfterMinutes: 99999, todaySaved: "nan" }))
+  assert.strictEqual(s.apps.length, 64)
+  assert.strictEqual(s.apps[0].name.length, 120)
+  assert.ok(!/[\n\u0007]/.test(s.apps[0].name))
+  assert.strictEqual(s.apps[0].status, "visible")
+  assert.strictEqual(s.apps[0].reason, "")
+  assert.strictEqual(s.apps[0].windows, 999)
+  assert.strictEqual(s.apps[0].napAt, 0)
+  assert.strictEqual(s.apps[0].workspaces.length, 12)
+  assert.strictEqual(s.hours.length, 24)
+  assert.deepStrictEqual(s.hours.slice(0, 4), [1, 2, 0, 0])
+  assert.strictEqual(s.napAfterMinutes, 240)
+  assert.strictEqual(s.todaySaved, 0)
+})
+
+test("markup stays text", () => {
+  const s = M.parseState(JSON.stringify({ running: true, apps: [{ name: "<img src=https://x>", status: "napping" }] }))
+  assert.strictEqual(s.apps[0].name, "<img src=https://x>")
+})
+
+test("durations", () => {
+  assert.strictEqual(M.shortDuration(0), "0s")
+  assert.strictEqual(M.shortDuration(59.9), "59s")
+  assert.strictEqual(M.shortDuration(60), "1m")
+  assert.strictEqual(M.shortDuration(3599), "59m")
+  assert.strictEqual(M.shortDuration(3600), "1h 00m")
+  assert.strictEqual(M.shortDuration(3600 + 5 * 60), "1h 05m")
+  assert.strictEqual(M.shortDuration(-10), "0s")
+  const fa = n => String(n).replace(/\d/g, d => "۰۱۲۳۴۵۶۷۸۹"[d])
+  assert.strictEqual(M.shortDuration(7385, fa, { s: "%1 ث", m: "%1 د", h: "%1 س %2 د" }), "۲ س ۰۳ د")
+})
+
+test("countdown clock pads seconds in any digits", () => {
+  assert.strictEqual(M.clock(125), "2:05")
+  assert.strictEqual(M.clock(60), "1:00")
+  assert.strictEqual(M.clock(-3), "0:00")
+  const fa = n => String(n).replace(/\d/g, d => "۰۱۲۳۴۵۶۷۸۹"[d])
+  assert.strictEqual(M.clock(125, fa), "۲:۰۵")
+})
+
+test("wait progress", () => {
+  const app = { status: "waiting", napAt: 1000 }
+  assert.strictEqual(M.waitProgress(app, 1000 - 300, 5), 0)
+  assert.strictEqual(M.waitProgress(app, 1000 - 150, 5), 0.5)
+  assert.strictEqual(M.waitProgress(app, 1200, 5), 1)
+  assert.strictEqual(M.waitProgress({ status: "napping", napAt: 1000 }, 900, 5), 0)
+})
+
+test("mode", () => {
+  assert.strictEqual(M.mode({ running: false }, 0), "stopped")
+  assert.strictEqual(M.mode({ running: true, enabled: false }, 0), "off")
+  assert.strictEqual(M.mode({ running: true, enabled: true, pausedUntil: 50 }, 10), "paused")
+  assert.strictEqual(M.mode({ running: true, enabled: true, pausedUntil: 5 }, 10), "watching")
+  assert.strictEqual(M.mode({ running: true, enabled: true, napping: 2 }, 10), "napping")
+})
+
+test("bars", () => {
+  assert.deepStrictEqual(M.bars([]), new Array(24).fill(0))
+  const b = M.bars([0, 50, 100].concat(new Array(21).fill(0)))
+  assert.strictEqual(b[1], 0.5)
+  assert.strictEqual(b[2], 1)
+})
+
+test("keyboard cursor", () => {
+  const t = M.cursorTargets(3)
+  assert.deepStrictEqual(t.map(x => x.kind), ["app", "app", "app", "slider", "pause", "wake"])
+  assert.strictEqual(M.moveCursor(-1, 1, 6), 0)
+  assert.strictEqual(M.moveCursor(-1, -1, 6), 5)
+  assert.strictEqual(M.moveCursor(5, 1, 6), 5)
+  assert.strictEqual(M.moveCursor(0, -1, 6), 0)
+  assert.strictEqual(M.moveCursor(0, 1, 0), -1)
+})
+
+console.log(passed + " model tests passed")

@@ -1,0 +1,72 @@
+{
+  "title": "Nap",
+  "tooltip.napping": "Nap: %1 برنامه در خواب، %2 صرفه‌جویی امروز",
+  "tooltip.watching": "Nap: در حال مراقبت، %2 صرفه‌جویی امروز",
+  "tooltip.paused": "Nap: متوقف موقت",
+  "tooltip.off": "Nap: خاموش",
+  "tooltip.stopped": "Nap: اجرا نمی‌شود، برای شروع کلیک راست کنید",
+  "hero.napping": {
+    "one": "%1 برنامه در خواب",
+    "other": "%1 برنامه در خواب"
+  },
+  "hero.watching": {
+    "one": "مراقب برنامه‌های شما",
+    "other": "مراقب برنامه‌های شما"
+  },
+  "hero.paused": {
+    "one": "متوقف موقت",
+    "other": "متوقف موقت"
+  },
+  "hero.off": {
+    "one": "خاموش",
+    "other": "خاموش"
+  },
+  "hero.stopped": {
+    "one": "اجرا نمی‌شود",
+    "other": "اجرا نمی‌شود"
+  },
+  "hero.pausedUntil": "متوقف تا %1",
+  "stopped.body": "سرویس پس‌زمینه‌ی Nap اجرا نمی‌شود. این سرویس برنامه‌هایی را که نگاهشان نمی‌کنید می‌خواباند و همان لحظه که نگاه کنید بیدارشان می‌کند.",
+  "stopped.start": "شروع Nap",
+  "stat.napping": "در خواب",
+  "stat.saved": "ذخیره‌ی امروز",
+  "stat.naps": "خواب‌های امروز",
+  "section.saved": "زمان CPU ذخیره‌شده در ۲۴ ساعت اخیر",
+  "section.apps": "برنامه‌ها",
+  "chart.start": "۲۴ ساعت پیش",
+  "chart.now": "اکنون",
+  "chart.empty": "هنوز چیزی ذخیره نشده. برنامه‌ها بعد از مدتی دور از صفحه به خواب می‌روند.",
+  "apps.empty": "هنوز پنجره‌ای باز نیست.",
+  "row.napping": "در خواب، %1",
+  "row.napsIn": "تا خواب %1",
+  "row.onScreen": "روی صفحه",
+  "reason.never": "همیشه بیدار",
+  "reason.audio": "بیدار، در حال پخش صدا",
+  "reason.microphone": "بیدار، در حال استفاده از میکروفون",
+  "reason.camera": "بیدار، در حال استفاده از دوربین",
+  "reason.screenShare": "بیدار، در حال اشتراک صفحه",
+  "reason.downloads": "بیدار، در حال دانلود",
+  "reason.clipboard": "بیدار، کلیپ‌بورد دست اوست",
+  "reason.woken": "بیدار، شما بیدارش کردید",
+  "reason.protected": "بیدار، بخشی از دسکتاپ",
+  "reason.empty": "بیدار",
+  "reason.error": "بیدار، خواباندن ممکن نشد",
+  "reason.paused": "بیدار، Nap متوقف است",
+  "reason.off": "بیدار، Nap خاموش است",
+  "reason.held": "بیدار",
+  "slider.label": "خواب بعد از",
+  "slider.value": {
+    "one": "%1 دقیقه",
+    "other": "%1 دقیقه"
+  },
+  "action.wake": "بیدار کن",
+  "action.napNow": "همین الان بخواب",
+  "action.never": "همیشه بیدار بماند",
+  "action.allow": "اجازه‌ی خواب",
+  "action.pause": "توقف ۱ ساعت",
+  "action.resume": "ادامه",
+  "action.wakeAll": "بیدار کردن همه",
+  "unit.seconds": "%1 ث",
+  "unit.minutes": "%1 دقیقه",
+  "unit.hours": "%1 س %2 د"
+}

@@ -1,0 +1,19 @@
+[Unit]
+Description=Omarchy Nap: lets the apps you aren't looking at sleep
+Documentation=https://github.com/itscallssh/omarchy-nap
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 @NAPD@
+# Whatever happens to napd, nothing it froze stays frozen.
+ExecStopPost=/usr/bin/python3 @NAPD@ --thaw-recorded
+Restart=on-failure
+RestartSec=3
+Nice=5
+# napd itself must never be frozen or slowed by anything else.
+Slice=background.slice
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,10 @@
+{"version":"1.0.0","running":true,"enabled":true,"pausedUntil":0,"napAfterMinutes":15,
+ "keepAwake":{"audio":true,"camera":true,"microphone":true,"screenShare":true,"downloads":true,"clipboard":true},
+ "breatheEvery":2.5,"breatheMs":250,"napping":1,"todaySaved":7385,"todayNaps":128,"totalSaved":912340,
+ "hours":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+ "backgroundCpu":12,
+ "apps":[
+  {"id":"a","name":"org.telegram.desktop.with.a.very.long.window.class.name","klass":"org.telegram.desktop","windows":1,"workspaces":["2"],"status":"napping","reason":"","napAt":0,"nappedSince":5000,"savedSeconds":1,"backgroundCpu":1,"never":false},
+  {"id":"b","name":"<b>bold</b><img src=x>","klass":"","windows":1,"workspaces":["3"],"status":"held","reason":"screenShare","napAt":0,"nappedSince":0,"savedSeconds":0,"backgroundCpu":0,"never":false},
+  {"id":"c","name":"zoom","klass":"zoom","windows":1,"workspaces":["4"],"status":"held","reason":"camera","napAt":0,"nappedSince":0,"savedSeconds":0,"backgroundCpu":0,"never":false}
+ ]}
