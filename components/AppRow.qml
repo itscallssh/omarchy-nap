@@ -12,6 +12,10 @@ CursorSurface {
 
   property var app: ({})
   property string subtitle: ""
+  property string subtitleIcon: ""  // a Nerd Font glyph before the subtitle
+  property string meta: ""          // right-aligned: countdown, time saved or CPU use
+  property color metaColor: foreground
+  property bool metaStrong: false
   property real progress: 0        // 0..1 through the wait
   property bool rowCursor: false
   property color accent: Commons.Color.accent
@@ -31,7 +35,7 @@ CursorSurface {
   signal hovered(bool isHovered)
 
   hasCursor: rowCursor
-  implicitHeight: Math.max(iconBox.height, labels.implicitHeight) + Style.space(12)
+  implicitHeight: Math.max(iconBox.height, labels.implicitHeight) + Style.space(14)
 
   function iconSourceFor(klass) {
     if (!klass) return ""
@@ -71,7 +75,7 @@ CursorSurface {
       visible: root.waiting
       property real progress: root.progress
       property color track: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
-      property color fill: root.accent
+      property color fill: Commons.Color.warning
       onProgressChanged: requestPaint()
       onTrackChanged: requestPaint()
       onFillChanged: requestPaint()
@@ -162,10 +166,10 @@ CursorSurface {
     id: labels
     anchors.left: iconBox.right
     anchors.leftMargin: Style.space(10)
-    anchors.right: actions.left
+    anchors.right: metaText.left
     anchors.rightMargin: Style.space(8)
     anchors.verticalCenter: parent.verticalCenter
-    spacing: Style.space(1)
+    spacing: Style.space(2)
 
     Text {
       width: parent.width
@@ -173,23 +177,81 @@ CursorSurface {
       textFormat: Text.PlainText
       text: root.app.name || ""
       color: root.foreground
-      opacity: root.onScreen ? 0.75 : 1
+      opacity: root.onScreen ? 0.8 : 1
       font.family: root.fontFamily
       font.pixelSize: Style.font.body
       font.bold: true
       elide: Text.ElideRight
     }
 
-    Text {
+    Item {
       width: parent.width
-      horizontalAlignment: Text.AlignLeft
-      textFormat: Text.PlainText
-      text: root.subtitle
-      color: root.napping ? root.accent : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.6)
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.caption
-      elide: Text.ElideRight
+      implicitHeight: subText.implicitHeight
+
+      Text {
+        id: subIcon
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        visible: root.subtitleIcon !== ""
+        width: visible ? implicitWidth : 0
+        textFormat: Text.PlainText
+        text: root.subtitleIcon
+        color: subText.color
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+      }
+
+      Text {
+        id: subText
+        anchors.left: subIcon.right
+        anchors.leftMargin: subIcon.visible ? Style.space(4) : 0
+        anchors.right: parent.right
+        horizontalAlignment: Text.AlignLeft
+        textFormat: Text.PlainText
+        text: root.subtitle
+        color: root.napping ? root.accent
+          : root.waiting ? Commons.Color.warning
+          : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.6)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
     }
+
+    // How far through its wait a hidden app is.
+    Rectangle {
+      visible: root.waiting
+      width: parent.width
+      height: Math.max(2, Style.space(2))
+      radius: height / 2
+      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.10)
+
+      Rectangle {
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: parent.width * Math.min(1, Math.max(0, root.progress))
+        radius: parent.radius
+        color: Commons.Color.warning
+        Behavior on width { NumberAnimation { duration: Style.duration(240); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+      }
+    }
+  }
+
+  Text {
+    id: metaText
+    anchors.right: actions.left
+    anchors.rightMargin: Style.space(8)
+    anchors.verticalCenter: parent.verticalCenter
+    visible: root.meta !== ""
+    width: visible ? implicitWidth : 0
+    textFormat: Text.PlainText
+    text: root.meta
+    color: root.metaColor
+    font.family: root.fontFamily
+    font.pixelSize: root.metaStrong ? Style.font.body : Style.font.caption
+    font.bold: root.metaStrong
+    font.features: { "tnum": 1 }
   }
 
   Row {

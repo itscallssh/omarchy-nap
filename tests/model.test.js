@@ -4,7 +4,7 @@ const path = require("path")
 const assert = require("assert")
 
 const src = fs.readFileSync(path.join(__dirname, "..", "Model.js"), "utf8").replace(".pragma library", "")
-const M = new Function(src + "\nreturn { parseState, shortDuration, clock, waitProgress, mode, bars, cursorTargets, moveCursor, cleanText }")()
+const M = new Function(src + "\nreturn { parseState, shortDuration, clock, waitProgress, mode, bars, cursorTargets, moveCursor, cleanText, groupOf, sortApps, groupCounts, freedCpu, hourStart }")()
 
 let passed = 0
 function test(name, fn) { fn(); passed++; console.log("ok - " + name) }
@@ -90,6 +90,29 @@ test("keyboard cursor", () => {
   assert.strictEqual(M.moveCursor(5, 1, 6), 5)
   assert.strictEqual(M.moveCursor(0, -1, 6), 0)
   assert.strictEqual(M.moveCursor(0, 1, 0), -1)
+})
+
+test("apps sort into napping, waiting, awake", () => {
+  const apps = [
+    { name: "term", status: "visible", never: true },
+    { name: "soon", status: "waiting", napAt: 200 },
+    { name: "old", status: "napping", nappedSince: 10, backgroundCpu: 18 },
+    { name: "music", status: "held", reason: "audio" },
+    { name: "later", status: "waiting", napAt: 500 },
+    { name: "new", status: "napping", nappedSince: 90, backgroundCpu: 9.4 },
+    { name: "front", status: "visible" },
+  ]
+  assert.deepStrictEqual(M.sortApps(apps).map(a => a.name), ["old", "new", "soon", "later", "music", "front", "term"])
+  assert.deepStrictEqual(M.groupCounts(apps), { napping: 2, waiting: 2, awake: 3 })
+  assert.strictEqual(M.freedCpu(apps), 27)
+  assert.deepStrictEqual(M.sortApps(undefined), [])
+})
+
+test("chart hours", () => {
+  const now = new Date(2026, 11, 3, 13, 47).getTime() / 1000
+  assert.strictEqual(M.hourStart(23, now).getHours(), 13)
+  assert.strictEqual(M.hourStart(0, now).getHours(), 14)
+  assert.strictEqual(M.hourStart(0, now).getDate(), 2)
 })
 
 console.log(passed + " model tests passed")

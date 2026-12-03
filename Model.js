@@ -147,3 +147,58 @@ function moveCursor(current, delta, count) {
   if (current < 0) return delta > 0 ? 0 : count - 1
   return Math.max(0, Math.min(count - 1, current + delta))
 }
+
+// The panel shows apps in three groups, in this order.
+function groupOf(app) {
+  if (!app) return "awake"
+  if (app.status === "napping") return "napping"
+  if (app.status === "waiting") return "waiting"
+  return "awake"
+}
+
+var GROUP_ORDER = { napping: 0, waiting: 1, awake: 2 }
+var AWAKE_ORDER = { held: 0, visible: 1 }
+
+// Napping apps longest asleep first, waiting apps soonest first, then the
+// awake ones: held for a reason, on screen, and kept awake last. Ties keep
+// napd's order, so rows don't shuffle between updates.
+function sortApps(apps) {
+  var list = (apps || []).map(function(app, i) { return { app: app, i: i } })
+  list.sort(function(a, b) {
+    var ga = GROUP_ORDER[groupOf(a.app)]
+    var gb = GROUP_ORDER[groupOf(b.app)]
+    if (ga !== gb) return ga - gb
+    if (ga === 0 && a.app.nappedSince !== b.app.nappedSince) return a.app.nappedSince - b.app.nappedSince
+    if (ga === 1 && a.app.napAt !== b.app.napAt) return a.app.napAt - b.app.napAt
+    if (ga === 2) {
+      var na = a.app.never ? 2 : (AWAKE_ORDER[a.app.status] || 0)
+      var nb = b.app.never ? 2 : (AWAKE_ORDER[b.app.status] || 0)
+      if (na !== nb) return na - nb
+    }
+    return a.i - b.i
+  })
+  return list.map(function(x) { return x.app })
+}
+
+function groupCounts(apps) {
+  var out = { napping: 0, waiting: 0, awake: 0 }
+  for (var i = 0; i < (apps || []).length; i++) out[groupOf(apps[i])]++
+  return out
+}
+
+// What the napping apps were using in the background before they slept, in
+// percent of one CPU core: what Nap is freeing right now.
+function freedCpu(apps) {
+  var total = 0
+  for (var i = 0; i < (apps || []).length; i++)
+    if (apps[i].status === "napping") total += Math.max(0, Number(apps[i].backgroundCpu) || 0)
+  return Math.round(total)
+}
+
+// The start of the hour that chart bar `index` (0..23, 23 = this hour) covers.
+function hourStart(index, nowSec) {
+  var d = new Date(nowSec * 1000)
+  d.setMinutes(0, 0, 0)
+  d.setHours(d.getHours() - (23 - index))
+  return d
+}

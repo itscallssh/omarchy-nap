@@ -37,7 +37,10 @@ Panel {
   property string lastError: ""
 
   readonly property string mode: Model.mode(napState, nowSec)
-  readonly property var apps: napState.apps || []
+  readonly property var apps: Model.sortApps(napState.apps || [])
+  readonly property var groups: Model.groupCounts(apps)
+  readonly property int freedCpu: Model.freedCpu(apps)
+  property int chartHover: -1
   readonly property var targets: Model.cursorTargets(apps.length)
   readonly property bool sleeping: mode === "napping"
 
@@ -55,12 +58,83 @@ Panel {
     return Model.shortDuration(seconds, fmt, { s: strings.t("unit.seconds"), m: strings.t("unit.minutes"), h: strings.t("unit.hours") })
   }
 
+  readonly property var reasonIcons: ({
+    never: "\u{F0176}",        // md-coffee
+    audio: "\u{F057E}",        // md-volume_high
+    microphone: "\u{F036C}",   // md-microphone
+    camera: "\u{F0567}",       // md-video
+    screenShare: "\u{F1483}",  // md-monitor_share
+    downloads: "\u{F01DA}",    // md-download
+    clipboard: "\u{F0147}",    // md-clipboard
+    woken: "\u{F0599}",        // md-weather_sunny
+    protected: "\u{F0498}",    // md-shield
+    visible: "\u{F0208}"       // md-eye
+  })
+
+  function minutesText(n) {
+    return fill(strings.tn("slider.value", n), [fmt(n)])
+  }
+
   function subtitleFor(app) {
     if (!app) return ""
     if (app.status === "napping") return fill(strings.t("row.napping"), [dur(nowSec - app.nappedSince)])
-    if (app.status === "waiting") return fill(strings.t("row.napsIn"), [Model.clock(app.napAt - nowSec, fmt)])
+    if (app.status === "waiting") {
+      var hidden = Math.max(0, (napState.napAfterMinutes || 5) * 60 - Math.max(0, app.napAt - nowSec))
+      return fill(strings.t("row.offScreen"), [dur(hidden)])
+    }
+    if (app.never) return strings.t("reason.never")
     if (app.status === "visible") return strings.t("row.onScreen")
     return strings.t("reason." + (app.reason || "held"))
+  }
+
+  function subtitleIconFor(app) {
+    if (!app) return ""
+    if (app.status === "napping" || app.status === "waiting") return ""
+    if (app.never) return reasonIcons.never
+    if (app.status === "visible") return reasonIcons.visible
+    return reasonIcons[app.reason] || ""
+  }
+
+  function metaFor(app) {
+    if (!app) return ""
+    if (app.status === "waiting") return Model.clock(app.napAt - nowSec, fmt)
+    if (app.status === "napping") return app.savedSeconds > 0 ? fill(strings.t("meta.saved"), [dur(app.savedSeconds)]) : ""
+    if (app.backgroundCpu >= 1) return fill(strings.t("meta.cpu"), [fmt(Math.round(app.backgroundCpu))])
+    return ""
+  }
+
+  function metaColorFor(app) {
+    if (app && app.status === "waiting") return Commons.Color.warning
+    if (app && app.status === "napping") return accent
+    return Qt.rgba(fg.r, fg.g, fg.b, 0.55)
+  }
+
+  readonly property string heroHeadline: {
+    if (mode === "napping") return fill(strings.tn("headline.napping", napState.napping || 0), [fmt(napState.napping || 0)])
+    if (mode === "stopped") return ""
+    return strings.t("headline." + mode)
+  }
+
+  readonly property string heroDetail: {
+    if (mode === "stopped") return strings.t("stopped.body")
+    if (mode === "napping")
+      return freedCpu >= 1 ? fill(strings.t("detail.napping"), [fmt(freedCpu)]) : strings.t("detail.nappingNoCpu")
+    if (mode === "paused")
+      return fill(strings.t("detail.paused"), [Qt.formatTime(new Date((napState.pausedUntil || 0) * 1000), Qt.locale(Commons.I18n.formatLocale).timeFormat(Locale.ShortFormat))])
+    if (mode === "watching") return fill(strings.t("detail.watching"), [minutesText(napState.napAfterMinutes || 5)])
+    return strings.t("detail.off")
+  }
+
+  readonly property string chartReadout: {
+    var hours = napState.hours || []
+    if (chartHover >= 0 && chartHover < hours.length) {
+      var start = Model.hourStart(chartHover, nowSec)
+      var time = Qt.formatTime(start, Qt.locale(Commons.I18n.formatLocale).timeFormat(Locale.ShortFormat))
+      return fill(strings.t("chart.hover"), [time, dur(hours[chartHover])])
+    }
+    var peak = 0
+    for (var i = 0; i < hours.length; i++) peak = Math.max(peak, hours[i])
+    return peak > 0 ? fill(strings.t("chart.peak"), [dur(peak)]) : ""
   }
 
   // ---------- talking to napd
@@ -216,10 +290,13 @@ Panel {
       implicitHeight: body.implicitHeight
 
       function revealRow(index) {
-        var y = index * (rowsColumn.rowHeight + rowsColumn.spacing)
+        var item = rowsRepeater.itemAt(index)
+        if (!item) return
+        var y = item.y
+        var h = item.height
         if (y < appsFlick.contentY) appsFlick.contentY = y
-        else if (y + rowsColumn.rowHeight > appsFlick.contentY + appsFlick.height)
-          appsFlick.contentY = y + rowsColumn.rowHeight - appsFlick.height
+        else if (y + h > appsFlick.contentY + appsFlick.height)
+          appsFlick.contentY = y + h - appsFlick.height
       }
 
       onMoveRequested: function(dx, dy) {
@@ -245,96 +322,31 @@ Panel {
         spacing: Style.space(14)
 
         // ---------- hero
-        Item {
+        HeroCard {
           width: parent.width
-          implicitHeight: Math.max(moon.implicitHeight, heroLabels.implicitHeight)
-
-          NapMoon {
-            id: moon
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            foreground: root.fg
-            accent: root.accent
-            fontFamily: root.fontFamily
-            sleeping: root.sleeping
-            running: root.opened
-          }
-
-          Column {
-            id: heroLabels
-            anchors.left: moon.right
-            anchors.leftMargin: Style.space(4)
-            anchors.right: power.left
-            anchors.rightMargin: Style.space(10)
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(2)
-
-            Text {
-              width: parent.width
-              horizontalAlignment: Text.AlignLeft
-              textFormat: Text.PlainText
-              text: strings.t("title")
-              color: root.fg
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.title
-              font.bold: true
-              elide: Text.ElideRight
-            }
-
-            Text {
-              width: parent.width
-              horizontalAlignment: Text.AlignLeft
-              textFormat: Text.PlainText
-              text: (root.mode === "paused"
-                ? root.fill(strings.t("hero.pausedUntil"), [Qt.formatTime(new Date(root.napState.pausedUntil * 1000), Qt.locale(Commons.I18n.formatLocale).timeFormat(Locale.ShortFormat))])
-                : root.fill(strings.tn("hero." + root.mode, root.napState.napping || 0), [root.fmt(root.napState.napping || 0)])).toUpperCase()
-              color: root.sleeping ? root.accent : Qt.darker(root.fg, 1.4)
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              font.bold: true
-              font.letterSpacing: 1.2
-              elide: Text.ElideRight
-            }
-          }
-
-          ToggleSwitch {
-            id: power
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            visible: root.mode !== "stopped"
-            checked: root.napState.enabled === true
-            busy: root.busyCommand === "on" || root.busyCommand === "off"
-            foreground: root.fg
-            accent: root.accent
-            onToggled: root.command([checked ? "off" : "on"])
-          }
+          mode: root.mode
+          title: strings.t("title")
+          statusText: root.mode === "stopped" ? strings.t("status.stopped") : strings.t("status." + root.mode)
+          headline: root.heroHeadline
+          detail: root.heroDetail
+          switchVisible: root.mode !== "stopped"
+          switchChecked: root.napState.enabled === true
+          switchBusy: root.busyCommand === "on" || root.busyCommand === "off"
+          animate: root.opened
+          foreground: root.fg
+          accent: root.accent
+          fontFamily: root.fontFamily
+          onSwitchToggled: function(checked) { root.command([checked ? "off" : "on"]) }
         }
 
-        // ---------- not running
-        Column {
+        Button {
           visible: root.mode === "stopped"
-          width: parent.width
-          spacing: Style.space(10)
-
-          Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignLeft
-            wrapMode: Text.WordWrap
-            textFormat: Text.PlainText
-            text: strings.t("stopped.body")
-            color: root.fg
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-          }
-
-          Button {
-            text: strings.t("stopped.start")
-            bordered: true
-            foreground: root.fg
-            accent: root.accent
-            fontFamily: root.fontFamily
-            onClicked: root.command(["setup"])
-          }
+          text: strings.t("stopped.start")
+          bordered: true
+          foreground: root.fg
+          accent: root.accent
+          fontFamily: root.fontFamily
+          onClicked: root.command(["setup"])
         }
 
         // ---------- stats
@@ -346,6 +358,8 @@ Panel {
 
           StatTile {
             width: parent.tileWidth
+            // md-weather_night
+            icon: "\u{F0594}"
             value: root.fmt(root.napState.napping || 0)
             caption: strings.t("stat.napping")
             highlight: root.sleeping
@@ -355,6 +369,8 @@ Panel {
           }
           StatTile {
             width: parent.tileWidth
+            // md-lightning_bolt
+            icon: "\u{F140B}"
             value: root.dur(root.napState.todaySaved || 0)
             caption: strings.t("stat.saved")
             foreground: root.fg
@@ -363,6 +379,8 @@ Panel {
           }
           StatTile {
             width: parent.tileWidth
+            // md-sleep
+            icon: "\u{F04B2}"
             value: root.fmt(root.napState.todayNaps || 0)
             caption: strings.t("stat.naps")
             foreground: root.fg
@@ -377,10 +395,31 @@ Panel {
           width: parent.width
           spacing: Style.space(6)
 
-          PanelSectionHeader {
-            text: strings.t("section.saved")
-            foreground: root.fg
-            fontFamily: root.fontFamily
+          Item {
+            width: parent.width
+            implicitHeight: chartHeader.implicitHeight
+
+            PanelSectionHeader {
+              id: chartHeader
+              anchors.left: parent.left
+              anchors.right: readout.left
+              anchors.rightMargin: Style.space(8)
+              text: strings.t("section.saved")
+              foreground: root.fg
+              fontFamily: root.fontFamily
+            }
+
+            Text {
+              id: readout
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.chartReadout
+              color: root.chartHover >= 0 ? root.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.55)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: root.chartHover >= 0
+            }
           }
 
           SavingsChart {
@@ -392,6 +431,7 @@ Panel {
             startLabel: strings.t("chart.start")
             endLabel: strings.t("chart.now")
             emptyLabel: strings.t("chart.empty")
+            onHoveredIndexChanged: root.chartHover = hoveredIndex
           }
         }
 
@@ -399,13 +439,7 @@ Panel {
         Column {
           visible: root.mode !== "stopped"
           width: parent.width
-          spacing: Style.space(6)
-
-          PanelSectionHeader {
-            text: strings.t("section.apps")
-            foreground: root.fg
-            fontFamily: root.fontFamily
-          }
+          spacing: Style.space(4)
 
           Text {
             visible: root.apps.length === 0
@@ -419,11 +453,16 @@ Panel {
             font.pixelSize: Style.font.bodySmall
           }
 
+          Item {
+            visible: root.apps.length > 0
+            width: parent.width
+            height: appsFlick.height
+
           Flickable {
             id: appsFlick
             visible: root.apps.length > 0
             width: parent.width
-            height: Math.min(rowsColumn.implicitHeight, rowsColumn.rowHeight * 5 + rowsColumn.spacing * 4)
+            height: Math.min(rowsColumn.implicitHeight, Style.space(372))
             contentHeight: rowsColumn.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -432,33 +471,71 @@ Panel {
             Column {
               id: rowsColumn
               width: appsFlick.width
-              spacing: Style.space(2)
-              readonly property real rowHeight: Style.space(26) + Style.space(8) + Style.space(12)
+              spacing: Style.space(1)
 
               Repeater {
+                id: rowsRepeater
                 model: root.apps
 
-                AppRow {
+                Column {
+                  id: rowWrap
                   required property var modelData
                   required property int index
+                  readonly property string group: Model.groupOf(modelData)
+                  readonly property bool firstOfGroup: index === 0 || Model.groupOf(root.apps[index - 1]) !== group
                   width: rowsColumn.width
-                  app: modelData
-                  subtitle: root.subtitleFor(modelData)
-                  progress: Model.waitProgress(modelData, root.nowSec, root.napState.napAfterMinutes)
-                  rowCursor: root.cursorActive && root.cursor === index
-                  foreground: root.fg
-                  accent: root.accent
-                  fontFamily: root.fontFamily
-                  wakeTip: strings.t("action.wake")
-                  napTip: strings.t("action.napNow")
-                  neverTip: strings.t("action.never")
-                  allowTip: strings.t("action.allow")
-                  onHovered: function(isHovered) { if (isHovered) { root.cursorActive = true; root.cursor = index } }
-                  onPrimaryAction: root.primaryFor(modelData)
-                  onNeverToggled: root.toggleNever(modelData)
+
+                  GroupHeader {
+                    visible: rowWrap.firstOfGroup
+                    width: parent.width
+                    text: strings.t("group." + rowWrap.group)
+                    count: root.groups[rowWrap.group] || 0
+                    countText: root.fmt(root.groups[rowWrap.group] || 0)
+                    dotColor: rowWrap.group === "napping" ? root.accent
+                      : rowWrap.group === "waiting" ? Commons.Color.warning
+                      : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4)
+                    foreground: root.fg
+                    fontFamily: root.fontFamily
+                  }
+
+                  AppRow {
+                    width: parent.width
+                    app: rowWrap.modelData
+                    subtitle: root.subtitleFor(rowWrap.modelData)
+                    subtitleIcon: root.subtitleIconFor(rowWrap.modelData)
+                    meta: root.metaFor(rowWrap.modelData)
+                    metaColor: root.metaColorFor(rowWrap.modelData)
+                    metaStrong: rowWrap.modelData.status === "waiting"
+                    progress: Model.waitProgress(rowWrap.modelData, root.nowSec, root.napState.napAfterMinutes)
+                    rowCursor: root.cursorActive && root.cursor === rowWrap.index
+                    foreground: root.fg
+                    accent: root.accent
+                    fontFamily: root.fontFamily
+                    wakeTip: strings.t("action.wake")
+                    napTip: strings.t("action.napNow")
+                    neverTip: strings.t("action.never")
+                    allowTip: strings.t("action.allow")
+                    onHovered: function(isHovered) { if (isHovered) { root.cursorActive = true; root.cursor = rowWrap.index } }
+                    onPrimaryAction: root.primaryFor(rowWrap.modelData)
+                    onNeverToggled: root.toggleNever(rowWrap.modelData)
+                  }
                 }
               }
             }
+          }
+
+          // Fades the last row out while more are hidden below.
+          Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: Style.space(28)
+            visible: appsFlick.contentY + appsFlick.height < appsFlick.contentHeight - 1
+            gradient: Gradient {
+              GradientStop { position: 0; color: "transparent" }
+              GradientStop { position: 1; color: Commons.Color.popups.background }
+            }
+          }
           }
         }
 
@@ -497,7 +574,7 @@ Panel {
               Text {
                 anchors.right: parent.right
                 textFormat: Text.PlainText
-                text: root.fill(strings.tn("slider.value", Math.round(waitSlider.liveValue)), [root.fmt(Math.round(waitSlider.liveValue))])
+                text: root.minutesText(Math.round(waitSlider.liveValue))
                 color: root.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
@@ -534,10 +611,10 @@ Panel {
 
         // ---------- footer
         Row {
+          id: footerButtons
           visible: root.mode !== "stopped"
           spacing: Style.space(8)
           anchors.right: parent.right
-
           Button {
             // md-play / md-pause
             iconText: root.mode === "paused" ? "\u{F040A}" : "\u{F03E4}"
@@ -565,6 +642,18 @@ Panel {
             onHovered: function(h) { if (h) { root.cursorActive = true; root.cursor = root.targets.length - 1 } }
             onClicked: root.command(["wake", "all"])
           }
+        }
+
+        Text {
+          visible: root.mode !== "stopped"
+          width: parent.width
+          horizontalAlignment: Text.AlignHCenter
+          textFormat: Text.PlainText
+          elide: Text.ElideRight
+          text: strings.t("hint.keys")
+          color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.38)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
         }
       }
     }

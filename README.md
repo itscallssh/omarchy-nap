@@ -24,12 +24,14 @@ Chromium on workspace 3, Discord on 5 and Obsidian on 4 all keep burning CPU whi
 
 Click the moon in the bar.
 
-- **Hero:** how many apps are napping, with an on/off switch.
-- **Today:** apps napping now, CPU time saved today and naps today.
-- **Last 24 hours:** CPU time saved per hour.
-- **Apps:** every app with windows. A waiting app's icon has a ring that fills as its nap gets closer. A napping app shows a small moon and how long it has slept. An app kept awake says why ("playing audio", "sharing the screen").
-  - The sun or zz button wakes an app, or puts it to sleep now.
-  - The cup button keeps an app awake for good, or lets it nap again.
+- **At the top:** what Nap is doing in one line ("3 apps are asleep"), how much CPU that frees right now, a status pill and an on/off switch.
+- **Today:** apps asleep now, CPU time saved today, and naps today.
+- **Last 24 hours:** CPU time saved in each hour. Hover a bar to see that hour, or read the peak.
+- **Apps,** in three groups:
+  - **Asleep:** how long each app has slept and the CPU time it has saved.
+  - **Falling asleep:** a live countdown and a bar that fills as the nap gets closer.
+  - **Awake:** why each app is awake (playing audio, on a call, sharing the screen, downloading, kept awake), with an icon, and how much CPU it uses in the background.
+  - The sun or zz button wakes an app, or puts it to sleep now. The cup button keeps an app awake for good, or lets it nap again.
 - **Nap after:** a slider from 1 to 60 minutes.
 - **Pause 1h** and **Wake all**.
 
