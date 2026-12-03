@@ -20,6 +20,10 @@
   nap uninstall            stop and remove the background service
   nap doctor               check that this machine can run Nap
   nap recover              thaw anything a stopped or older Nap left frozen
+  nap recover --legacy     also thaw frozen apps an old (1.4.0) record names
+                           but that can't be proven to be the same instance
+  nap recover --drop-unreadable
+                           forget record lines that name no app cgroup
 """
 
 import json
@@ -115,11 +119,17 @@ def status(as_json):
             print(json.dumps({"running": False}))
         else:
             print("Nap isn't running. Start it with: nap setup")
+            try:
+                with open(STATE_PATH) as fh:
+                    print_recovery(json.load(fh).get("recovery"), sys.stderr)
+            except (OSError, ValueError):
+                pass
         return 3
     state = reply["state"]
     if as_json:
         print(json.dumps(state, indent=2))
         return 0
+    print_recovery(state.get("recovery"), sys.stderr)
     mode = "on" if state["enabled"] else "off"
     if state.get("pausedUntil"):
         mode = "paused"
@@ -174,14 +184,50 @@ def setup():
     return code
 
 
-def recover():
-    """Runs napd's own recovery: every recorded freeze that is still ours is
-    thawed, including path-only records left by Nap 1.4.0 and earlier."""
+RECOVERY_WHY = {
+    "pending": "frozen by Nap, thaw not confirmed yet (retried)",
+    "legacy": "named by an old record, not checked yet",
+    "unverified": "frozen, named by an old record, can't prove it's the same app (nap recover --legacy)",
+    "unreadable": "a record line that names no app (kept, never acted on; nap recover --drop-unreadable)",
+}
+
+
+def print_recovery(report, out=sys.stdout):
+    """Lists what the recovery record still holds. Returns how many."""
+    report = report or {}
+    items = report.get("items") or []
+    if report.get("error"):
+        print("nap: recovery record: " + str(report["error"]), file=out)
+    for item in items:
+        print("nap: needs attention: %s  (%s)" % (item.get("path", "?"),
+              RECOVERY_WHY.get(item.get("kind"), item.get("kind"))), file=out)
+    return len(items) + (1 if report.get("error") else 0)
+
+
+def recover(legacy=False, drop_unreadable=False):
+    """Runs napd's own recovery: every recorded freeze that is provably ours
+    is thawed; with --legacy, frozen apps named by a pre-1.4.1 record are
+    thawed too. Nothing is dropped from the record without proof."""
     if send({"cmd": "status"}) is not None:
         print("nap: the service is running and recovers on its own; "
               "stop it first with: systemctl --user stop " + UNIT_NAME, file=sys.stderr)
         return 1
-    return subprocess.run([sys.executable, os.path.join(HERE, "napd.py"), "--thaw-recorded"]).returncode
+    cmd = [sys.executable, os.path.join(HERE, "napd.py"), "--thaw-recorded"]
+    if legacy:
+        cmd.append("--legacy")
+    if drop_unreadable:
+        cmd.append("--drop-unreadable")
+    code = subprocess.run(cmd).returncode
+    try:
+        with open(STATE_PATH) as fh:
+            report = json.load(fh).get("recovery")
+    except (OSError, ValueError):
+        report = None
+    if print_recovery(report, sys.stderr):
+        return 1
+    if code == 0:
+        print("Nothing Nap froze is left frozen.")
+    return code
 
 
 def uninstall():
@@ -219,6 +265,21 @@ def doctor(quiet=False):
                       ("ss", "download detection"), ("pw-dump", "screen-share detection")):
         if not shutil.which(tool) and not quiet:
             print("nap: %s is missing, so %s is off" % (tool, why), file=sys.stderr)
+    report = None
+    reply = send({"cmd": "status"})
+    if reply and reply.get("ok"):
+        report = reply["state"].get("recovery")
+    else:
+        try:
+            with open(STATE_PATH) as fh:
+                report = json.load(fh).get("recovery")
+        except (OSError, ValueError):
+            pass
+    # A warning, not a problem: nap setup must still be able to start the
+    # service, which is what retries recovery.
+    if report and (report.get("items") or report.get("error")) and not quiet:
+        print_recovery(report)
+        print("nap: see nap recover; nothing above is dropped without proof it's settled")
     if not quiet:
         for p in problems:
             print("nap: " + p)
@@ -276,7 +337,7 @@ def main(argv):
     if cmd == "doctor":
         return 1 if doctor() else 0
     if cmd == "recover":
-        return recover()
+        return recover("--legacy" in args, "--drop-unreadable" in args)
     print("nap: unknown command %r (try nap --help)" % cmd, file=sys.stderr)
     return 2
 

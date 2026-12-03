@@ -114,5 +114,9 @@
   "action.forget": "Forget learning",
   "action.go": "Go to window",
   "reason.serving": "Serving other apps",
-  "keep.serving": "Serving other apps"
+  "keep.serving": "Serving other apps",
+  "recovery.attention": {
+    "one": "%1 app Nap froze isn't confirmed thawed yet. Run nap status for details.",
+    "other": "%1 apps Nap froze aren't confirmed thawed yet. Run nap status for details."
+  }
 }

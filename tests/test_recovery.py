@@ -1,6 +1,7 @@
 """The recovery record is written before a freeze, kept until a thaw is
 confirmed, and bound to the exact cgroup instance (its inode), so a unit
 recreated at the same path never inherits an old freeze or thaw."""
+import errno
 import os
 import shutil
 import sys
@@ -207,12 +208,32 @@ class Legacy(Base):
         self.assertEqual(self.freeze_file(), "0")
         self.assertFalse(os.path.exists(self.rec))
 
-    def test_a_cgroup_created_after_the_record_is_left_alone(self):
+    def test_a_newer_ctime_is_kept_and_surfaced_not_dropped(self):
+        """A newer ctime may only mean chmod/chown: it proves nothing either
+        way, so the line stays, the app stays as it is, and it's reported."""
         self.frozen_now()
         self.legacy_record(age=-5)
-        self.assertEqual(napd.thaw_record(self.cg), {})
+        _left, report = napd.recover_record(self.cg)
         self.assertEqual(self.freeze_file(), "1")
+        self.assertEqual(report["items"], [{"path": UNIT, "kind": "unverified"}])
+        legacy = {}
+        napd.read_record(legacy=legacy)
+        self.assertIn(UNIT, legacy)
+        # Only the user's explicit nap recover --legacy thaws it.
+        _left, report = napd.recover_record(self.cg, force_legacy=True)
+        self.assertEqual(self.freeze_file(), "0")
+        self.assertEqual(report["items"], [])
         self.assertFalse(os.path.exists(self.rec))
+
+    def test_an_unknown_age_is_unverified(self):
+        self.frozen_now()
+        os.makedirs(os.path.dirname(self.rec), exist_ok=True)
+        with open(self.rec, "w") as fh:
+            fh.write(UNIT + "\tlegacy@garbage\n")
+        _left, report = napd.recover_record(self.cg)
+        self.assertEqual(report["items"], [{"path": UNIT, "kind": "unverified"}])
+        self.assertEqual(self.freeze_file(), "1")
+        self.assertTrue(os.path.exists(self.rec))
 
     def test_an_unfrozen_or_missing_cgroup_needs_nothing(self):
         self.legacy_record(age=5)
@@ -255,13 +276,105 @@ class Legacy(Base):
     def test_the_running_daemon_retries_legacy_lines(self):
         self.frozen_now()
         self.legacy_record(age=5)
-        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
-            napd.thaw_record(self.cg)
         d, _app = self.daemon()
         d.apps = {}
+        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
+            d.recover()
+        self.assertEqual(d.recovery["items"], [{"path": UNIT, "kind": "legacy"}])
         d.retry_thaws()
+        self.assertEqual(d.recovery["items"], [])
         self.assertEqual(self.freeze_file(), "0")
         self.assertFalse(os.path.exists(self.rec))
+
+
+
+class Transient(Base):
+    """A failure that proves nothing never removes a record line."""
+
+    def frozen_record(self):
+        with open(os.path.join(self.path(), "cgroup.freeze"), "w") as fh:
+            fh.write("1")
+        ident = self.cg.ident(UNIT)
+        napd.write_record({UNIT: ident})
+        return ident
+
+    def assert_kept(self, ident, report):
+        self.assertEqual(napd.read_record(), {UNIT: ident})
+        self.assertEqual(report["items"], [{"path": UNIT, "kind": "pending"}])
+
+    def test_open_failure_keeps_the_record(self):
+        ident = self.frozen_record()
+        real = os.open
+
+        def flaky(path, flags, *a, **k):
+            if flags & os.O_DIRECTORY:
+                raise OSError(errno.EMFILE, "Too many open files")
+            return real(path, flags, *a, **k)
+
+        with mock.patch.object(napd.os, "open", side_effect=flaky):
+            left, report = napd.recover_record(self.cg)
+        self.assertEqual(left, {UNIT: ident})
+        self.assert_kept(ident, report)
+        self.assertEqual(self.freeze_file(), "1")
+
+    def test_identity_check_failure_keeps_the_record(self):
+        ident = self.frozen_record()
+        with mock.patch.object(napd.os, "fstat", side_effect=OSError(errno.EIO, "I/O error")):
+            _left, report = napd.recover_record(self.cg)
+        self.assert_kept(ident, report)
+
+    def test_unconfirmed_read_back_keeps_the_record(self):
+        ident = self.frozen_record()
+        with mock.patch.object(napd.Cgroups, "_read_at", side_effect=OSError(errno.EIO, "I/O error")):
+            _left, report = napd.recover_record(self.cg)
+        self.assert_kept(ident, report)
+
+    def test_missing_ident_is_never_proof(self):
+        self.assertEqual(self.cg.thaw_bound(UNIT, None), napd.Cgroups.PENDING)
+
+    def test_gone_only_on_proof(self):
+        ident = self.frozen_record()
+        shutil.rmtree(self.path())
+        left, report = napd.recover_record(self.cg)
+        self.assertEqual((left, report["items"]), ({}, []))
+        self.assertFalse(os.path.exists(self.rec))
+        del ident
+
+    def test_an_unreadable_record_is_left_untouched(self):
+        self.frozen_record()
+        with open(self.rec) as fh:
+            before = fh.read()
+        with mock.patch.object(napd.Record, "load", side_effect=napd.RecordError("EIO")):
+            left, report = napd.recover_record(self.cg)
+            self.assertFalse(napd.write_record({}))
+        self.assertEqual(left, {})
+        self.assertIn("error", report)
+        with open(self.rec) as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertEqual(self.freeze_file(), "1")
+
+    def test_unknown_lines_are_kept_and_surfaced(self):
+        os.makedirs(os.path.dirname(self.rec), exist_ok=True)
+        with open(self.rec, "w") as fh:
+            fh.write("/etc/passwd\t1\nsomething odd\n")
+        _left, report = napd.recover_record(self.cg)
+        self.assertEqual([i["kind"] for i in report["items"]], ["unreadable", "unreadable"])
+        napd.write_record({})
+        with open(self.rec) as fh:
+            self.assertEqual(fh.read(), "/etc/passwd\t1\nsomething odd\n")
+
+    def test_a_runtime_thaw_failure_is_surfaced(self):
+        d, app = self.daemon()
+        d.recovery = {"items": []}
+        with mock.patch.object(napd, "comm_of", return_value="spin"):
+            self.assertTrue(d.freeze(app))
+        with mock.patch.object(napd.Cgroups, "_write_at", side_effect=OSError("busy")):
+            d.thaw(app, "test")
+            d.retry_thaws()
+        self.assertEqual(d.recovery["items"], [{"path": UNIT, "kind": "pending"}])
+        d.retry_thaws()
+        self.assertEqual(d.recovery["items"], [])
+        self.assertEqual(self.freeze_file(), "0")
 
 
 if __name__ == "__main__":

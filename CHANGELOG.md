@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.3 (2026-12-03)
+
+Recovery keeps every record until it is proven settled.
+
+- A record line is removed only on proof: the thaw was read back as done, the path provably holds no cgroup (ENOENT or ENOTDIR on the open), the inode at the path is a different one, or the cgroup isn't frozen. A failed open, a failed identity check, a failed read-back or a missing inode is never proof. The line stays and is retried.
+- A record file that exists but can't be read is never written over. Recovery leaves it as it is and reports the error, and a freeze needs a record it can extend, so none happens until then.
+- Legacy (1.4.0) lines no longer read a newer ctime as a sign of replacement. A frozen cgroup with a newer ctime is left frozen, kept and reported as "unverified". It thaws only with `nap recover --legacy`. A legacy line with an unknown age gets the same treatment.
+- Lines that name no app cgroup are kept as they are and reported. Nap never acts on them, and only `nap recover --drop-unreadable` removes them.
+- What's left is surfaced. The state file carries a `recovery` report, the panel shows a notice, and `nap status`, `nap doctor` and `nap recover` list each entry with what it needs. Each one is also logged to the journal.
+- Tests: `tests/test_recovery.py` now covers open, stat and read-back failures, an unreadable record, unknown lines, unverified legacy lines and a thaw that fails at runtime. There are 64 tests, all passing with the real cgroup suite.
+
 ## 1.4.2 (2026-12-03)
 
 Second round of recovery fixes from the marketplace review.

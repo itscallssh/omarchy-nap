@@ -35,6 +35,13 @@ Panel {
   property bool cursorActive: false
   property string busyCommand: ""
   property string lastError: ""
+  // What the recovery record still holds that isn't proven settled.
+  readonly property int recoveryCount: {
+    var r = napState.recovery || {}
+    return ((r.items || []).length) + (r.error ? 1 : 0)
+  }
+  readonly property string noticeText: lastError !== "" ? lastError
+    : recoveryCount > 0 ? fill(strings.tn("recovery.attention", recoveryCount), [fmt(recoveryCount)]) : ""
 
   readonly property string mode: Model.mode(napState, nowSec)
   readonly property var apps: Model.sortApps(napState.apps || [])
@@ -1199,15 +1206,15 @@ Panel {
       // ---------- error
       Text {
         id: errorText
-        visible: root.lastError !== ""
+        visible: root.noticeText !== ""
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         horizontalAlignment: Text.AlignLeft
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
-        text: root.lastError
-        color: Commons.Color.urgent
+        text: root.noticeText
+        color: root.lastError !== "" ? Commons.Color.urgent : Commons.Color.warning
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
       }

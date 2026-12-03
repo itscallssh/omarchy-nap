@@ -349,8 +349,15 @@ class CrashRecovery(unittest.TestCase):
             fh.write("%s\t%d\n/etc/passwd\t1\n%s/../../../evil\t2\n" % (unit, os.stat(path).st_ino, APP_SLICE))
         env = dict(os.environ)
         subprocess.run([sys.executable, os.path.join(HERE, "..", "bin", "napd.py"), "--thaw-recorded"], env=env, check=True)
+        self.addCleanup(lambda: os.path.exists(napd.FROZEN_RECORD) and os.unlink(napd.FROZEN_RECORD))
         with open(path + "/cgroup.freeze") as fh:
             self.assertEqual(fh.read().strip(), "0")
+        # The bound entry is settled; the two lines naming no app are kept,
+        # never acted on, and only go when the user asks.
+        with open(napd.FROZEN_RECORD) as fh:
+            self.assertEqual(fh.read(), "/etc/passwd\t1\n%s/../../../evil\t2\n" % APP_SLICE)
+        subprocess.run([sys.executable, os.path.join(HERE, "..", "bin", "napd.py"), "--thaw-recorded",
+                        "--drop-unreadable"], env=env, check=True)
         self.assertFalse(os.path.exists(napd.FROZEN_RECORD))
 
 
