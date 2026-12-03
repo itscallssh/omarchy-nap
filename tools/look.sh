@@ -68,11 +68,16 @@ ShellRoot {
         root.widget.anchors.verticalCenter = host.verticalCenter
       } else if (step === 3) {
         root.widget.open()
+        if ("${LOOK_TAB:-}" !== "") root.widget.tab = "${LOOK_TAB:-apps}"
       } else if (step === 4 && "${LOOK_CURSOR:-}" !== "") {
         root.widget.cursorActive = true; root.widget.cursor = Number("${LOOK_CURSOR:-0}")
       } else if (step === 7) {
-        console.log("LOOK_READY"); 
-      } else if (step === 9) { Qt.quit() }
+        console.log("LOOK_READY");
+      } else if ("${LOOK_DEMO:-0}" === "1" && step < 9 + ${LOOK_DEMO_STEPS:-14}) {
+        // Demo: walk through the tabs while the caller changes the state.
+        var plan = ["apps", "apps", "apps", "apps", "insights", "insights", "settings", "settings", "apps", "apps", "apps", "apps", "apps", "apps"]
+        root.widget.tab = plan[(step - 8) % plan.length]
+      } else if (step >= 9) { Qt.quit() }
     }
   }
 }
@@ -82,7 +87,12 @@ XDG_CONFIG_HOME="$work/cfg" HOME="$work/home" OMARCHY_LANGUAGE_FILE="$work/cfg/o
   quickshell -p "$work/config" > "$log" 2>&1 &
 qpid=$!
 for _ in $(seq 1 80); do grep -q "LOOK_READY\|LOOK_ERROR" "$log" && break; sleep 0.1; done
-grep -q LOOK_READY "$log" && grim "$out"
+if [[ ${LOOK_DEMO:-0} == 1 ]]; then
+  mkdir -p "$out"; i=0
+  while kill -0 $qpid 2>/dev/null; do grim -g "${LOOK_GEOM:-1060,20 560x520}" "$out/$(printf %04d $i).png" 2>/dev/null || true; i=$((i+1)); [[ -n ${LOOK_HOOK:-} && $i == ${LOOK_HOOK_AT:-30} ]] && bash -c "$LOOK_HOOK"; done
+else
+  grep -q LOOK_READY "$log" && grim "$out"
+fi
 wait $qpid || true
 grep -E "LOOK_ERROR|WARN|ERROR|TypeError|ReferenceError|qrc|\.qml:" "$log" | grep -v "Bar.qml\|fontconfig" | sort -u | head -40 || true
 echo "saved $out"

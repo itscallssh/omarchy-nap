@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 (2026-12-03)
+
+Smart mode and a square panel.
+
+- Smart mode (on by default) sets each app's wait from what it sees. Apps you keep coming back to wait longer, apps you leave for hours nap sooner, and an app whose last nap was cut short waits longer next time. Heavy background apps nap sooner, and so does everything on battery (more so when it's low) and while a full-screen window has focus. See README.
+- napd keeps what it learns in `~/.local/state/omarchy-nap/habits.json`. `nap forget [CLASS]` clears it, and `nap set smart false` turns smart mode off.
+- The panel is now square, with Apps, Insights and Settings tabs. Pages slide when you switch tabs, and app rows animate between groups.
+- Apps shows the live conditions smart mode is reacting to, and the reason when an app's wait was changed.
+- Insights shows saved-all-time and what Nap learned about each app.
+- Settings has the smart mode switch, the base wait, keep-awake chips for each signal, and a button to forget what Nap learned.
+- Keys: `h` and `l` (or `1`, `2`, `3`) switch tabs, and `s` turns smart mode on or off.
+
 ## 1.1.0 (2026-12-03)
 
 A redesigned panel.

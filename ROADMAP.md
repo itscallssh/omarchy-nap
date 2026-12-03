@@ -14,29 +14,36 @@
 - [x] `nap` CLI, systemd user service, `nap doctor`
 - [x] Tests: daemon (real kernel freezer), CLI and panel model; `tools/look.sh` renders the panel headless
 
-## 1.1: smarter keep-awake
+## 1.1 and 1.2: shipped
 
-- [ ] Per-app wait times ("Discord after 2 minutes, Chromium after 15")
+- [x] 1.1: redesigned panel with groups, countdown bars, reason icons and a chart readout
+- [x] 1.2: smart mode, with a learned wait per app, restless-nap detection, sooner naps for heavy apps, on battery and during full-screen focus
+- [x] 1.2: square panel with Apps, Insights and Settings tabs, animated pages and rows
+- [x] 1.2: shorter waits on battery, read from `/sys/class/power_supply`
+- [x] 1.2: lifetime total in Insights
+
+## 1.3: smarter keep-awake
+
+- [ ] Manual per-app wait times ("Discord after 2 minutes, Chromium after 15"), on top of the learned ones
 - [ ] Recognize a running build or test in an editor's terminal by its CPU pattern, so editors can leave the default keep-awake list
 - [ ] Hold an app awake while it shows a notification you haven't read
 - [ ] Gamescope and Steam game detection, so games never nap even when they're windowed
 - [ ] Keep awake while a file in the app is uploading (outgoing traffic, not only downloads)
 
-## 1.2: battery and power
+## 1.4: battery and power
 
-- [ ] Shorter wait on battery, longer on AC (follows UPower)
 - [ ] Estimated battery minutes saved, from RAPL package power where available
 - [ ] A "deep nap" mode on battery: longer breaths for apps that have been asleep for an hour
 
-## 1.3: more of the panel
+## 1.5: more of the panel
 
-- [ ] Weekly view in the chart, and lifetime totals
+- [ ] Weekly view in the chart
 - [ ] Hover a row to see its windows and their workspaces
 - [ ] Drag an app from the list onto keep-awake
 - [ ] A small "just woke" flash on rows woken by a workspace switch
 - [ ] More translations: German, Spanish, French, Portuguese, Turkish, Arabic, Russian, Chinese, Japanese
 
-## 1.4: reach
+## 1.6: reach
 
 - [ ] Memory pressure mode: apps that have napped for a long time are the first to hand back cache under pressure (`memory.reclaim`)
 - [ ] Optional per-app CPU cap instead of a full freeze, for apps that must keep ticking

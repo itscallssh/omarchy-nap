@@ -22,18 +22,30 @@ Chromium on workspace 3, Discord on 5 and Obsidian on 4 all keep burning CPU whi
 
 ## The panel
 
-Click the moon in the bar.
+Click the moon in the bar. The panel is a square with three tabs, and you can switch between them with `h` and `l`, or with `1`, `2` and `3`.
 
-- **At the top:** what Nap is doing in one line ("3 apps are asleep"), how much CPU that frees right now, a status pill and an on/off switch.
-- **Today:** apps asleep now, CPU time saved today, and naps today.
-- **Last 24 hours:** CPU time saved in each hour. Hover a bar to see that hour, or read the peak.
-- **Apps,** in three groups:
-  - **Asleep:** how long each app has slept and the CPU time it has saved.
-  - **Falling asleep:** a live countdown and a bar that fills as the nap gets closer.
-  - **Awake:** why each app is awake (playing audio, on a call, sharing the screen, downloading, kept awake), with an icon, and how much CPU it uses in the background.
-  - The sun or zz button wakes an app, or puts it to sleep now. The cup button keeps an app awake for good, or lets it nap again.
-- **Nap after:** a slider from 1 to 60 minutes.
-- **Pause 1h** and **Wake all**.
+- **The header** shows the status (Napping, Watching, Paused or Off), a Smart badge when smart mode is on, Pause and Wake all buttons, and the on/off switch.
+- **Apps** says what Nap is doing in one line, how much CPU it is freeing right now, and which conditions smart mode is reacting to (on battery, full screen, habits it has learned). Apps are grouped into Asleep, Falling asleep and Awake, and a row slides to its new group when its state changes.
+  - Falling asleep: a live countdown, a progress bar, and the reason when the wait was changed ("heavy on CPU", "you come back often").
+  - Asleep: how long the app has slept and the CPU time it has saved.
+  - Awake: why the app is awake, with an icon, and its background CPU use.
+- **Insights** shows the CPU time saved today and in total, the naps today, a 24-hour chart (hover a bar to see that hour), and what Nap has learned about each app.
+- **Settings** has smart mode, the base wait, which activities keep an app awake, and a button to forget everything Nap has learned.
+
+## Smart mode
+
+Smart mode is on by default. It starts from your base wait and adjusts it for each app:
+
+| What Nap sees | What it does |
+| --- | --- |
+| You keep coming back to an app soon after the wait | It waits longer for that app, up to 4× the base, so the app isn't put to sleep and woken over and over |
+| You leave an app alone for hours at a time | It naps that app after half the base wait |
+| A nap ended less than a minute after it started | That app waits longer next time |
+| An app uses a quarter of a core or more in the background | It naps that app sooner |
+| The laptop is on battery | Every wait is shorter (×0.6), and much shorter (×0.35) at 20% or below |
+| A full-screen window has focus | Everything else naps sooner (×0.5) |
+
+No wait is ever shorter than one minute. What Nap learns stays on your computer in `~/.local/state/omarchy-nap/habits.json`. To clear it, run `nap forget` (or `nap forget CLASS` for one app), or use the button in Settings. To turn smart mode off, run `nap set smart false`.
 
 It follows your theme, your font and your language, and Persian and the other right-to-left languages are mirrored. It ships in English and Persian.
 

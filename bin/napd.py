@@ -31,13 +31,18 @@ import sys
 import threading
 import time
 
-VERSION = "1.0.0"
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import smart  # noqa: E402
+
+VERSION = "1.2.0"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
 STATS_PATH = os.path.join(STATE_HOME, "omarchy-nap", "stats.json")
+HABITS_PATH = os.path.join(STATE_HOME, "omarchy-nap", "habits.json")
+POWER_ROOT = os.environ.get("NAP_POWER_ROOT", "/sys/class/power_supply")
 RUNTIME_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(), "omarchy-nap")
 STATE_PATH = os.path.join(RUNTIME_DIR, "state.json")
 FROZEN_RECORD = os.path.join(RUNTIME_DIR, "frozen")
@@ -47,6 +52,9 @@ CGROUP_ROOT = os.environ.get("NAP_CGROUP_ROOT", "/sys/fs/cgroup")
 DEFAULT_CONFIG = {
     "enabled": True,
     "napAfterMinutes": 5,
+    # Learn each app's habits, and nap sooner on battery, for heavy apps and
+    # while a full-screen window has focus. See bin/smart.py.
+    "smart": True,
     "breatheMs": 250,
     "keepAwake": {
         "audio": True,
@@ -113,6 +121,7 @@ def clamp(value, low, high, fallback):
 def sanitize_config(raw):
     cfg = deep_merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {})
     cfg["enabled"] = bool(cfg.get("enabled", True))
+    cfg["smart"] = bool(cfg.get("smart", True))
     cfg["napAfterMinutes"] = clamp(cfg.get("napAfterMinutes"), 1, 240, 5)
     cfg["breatheMs"] = int(clamp(cfg.get("breatheMs"), 100, 2000, 250))
     cfg["downloadKBps"] = clamp(cfg.get("downloadKBps"), 10, 100000, 150)
@@ -536,6 +545,12 @@ class App:
         self.forced_until = 0.0  # "nap now" overrides the wait
         self.woken_until = 0.0   # "wake" keeps it up for a while
         self.seen = 0.0
+        self.wait_s = None       # this app's wait, from smart mode
+        self.factors = []
+
+    @property
+    def key(self):
+        return (self.classes[0] if self.classes else self.name).lower()
 
     @property
     def name(self):
@@ -578,6 +593,10 @@ class Napd:
         self.force_eval = False
         self.last_state_text = ""
         self.wall_offset = self.wall() - self.clock()
+        self.habits = smart.Habits(HABITS_PATH)
+        self.power = (False, None)
+        self.last_power_read = -1e9
+        self.focus = False  # a full-screen window has focus
 
     # ---------------- persistence
 
@@ -625,6 +644,12 @@ class Napd:
         self.stats["totalSaved"] += seconds
         self.stats["hours"][-1] += seconds
 
+    def save_habits(self):
+        try:
+            self.habits.save()
+        except OSError as exc:
+            log("could not save habits:", exc)
+
     def save_stats(self):
         try:
             write_json_atomic(STATS_PATH, self.stats)
@@ -669,6 +694,7 @@ class Napd:
         app.napped_since = self.clock()
         app.nap_cpu_used = 0.0
         self.stats["todayNaps"] = int(self.stats.get("todayNaps", 0)) + 1
+        self.habits.napped(app.key)
         self.record_frozen()
         log("napping", app.name, app.unit)
         return True
@@ -699,6 +725,12 @@ class Napd:
     def _refresh_windows(self):
         clients = self.hypr.json("clients")
         monitors = self.hypr.json("monitors")
+        active = self.hypr.json("activewindow")
+        if isinstance(active, dict):
+            fs = active.get("fullscreen")
+            self.focus = bool(fs) and fs not in (0, "0", False)
+        else:
+            self.focus = False
         if clients is None or monitors is None:
             return False
         vis_ids = visible_workspaces(monitors)
@@ -744,9 +776,13 @@ class Napd:
                 was_visible = app.visible
                 app.visible = entry["visible"]
                 if app.visible:
-                    app.hidden_since = None
+                    if not was_visible and app.hidden_since is not None:
+                        self.habits.came_back(app.key, now - app.hidden_since)
                     if app.napping:
+                        if app.napped_since is not None:
+                            self.habits.woke_after(app.key, now - app.napped_since)
                         self.thaw(app, "on screen")
+                    app.hidden_since = None
                 elif was_visible or app.hidden_since is None:
                     app.hidden_since = now
             for unit in list(self.apps):
@@ -834,8 +870,18 @@ class Napd:
                 return
             hidden = [a for a in self.apps.values() if not a.visible]
             signals = self.gather_signals(hidden)
-            wait = self.cfg["napAfterMinutes"] * 60.0
+            base = self.cfg["napAfterMinutes"] * 60.0
+            if now - self.last_power_read >= 30:
+                self.last_power_read = now
+                self.power = smart.read_power(POWER_ROOT)
             for app in hidden:
+                if self.cfg["smart"]:
+                    app.wait_s, app.factors = smart.smart_wait(
+                        base, self.habits.get(app.key), app.bg_rate,
+                        self.power[0], self.power[1], self.focus)
+                else:
+                    app.wait_s, app.factors = base, []
+                wait = app.wait_s
                 reason = self.keep_awake_reason(app, signals)
                 if app.woken_until > now and not reason:
                     reason = "woken"
@@ -1026,6 +1072,16 @@ class Napd:
                 self.update_config(mutate)
                 self.dirty.set()
                 return {"ok": True}
+            if cmd == "forget":
+                key = str(arg or "").strip().lower()[:200]
+                if key in ("", "all"):
+                    self.habits.apps = {}
+                else:
+                    self.habits.forget(key)
+                self.habits.save()
+                self.force_eval = True
+                self.dirty.set()
+                return {"ok": True}
             if cmd == "pause":
                 try:
                     minutes = float(arg)
@@ -1049,6 +1105,10 @@ class Napd:
                 value = msg.get("value")
                 if key == "napAfterMinutes":
                     self.update_config(lambda cfg: cfg.__setitem__("napAfterMinutes", value))
+                elif key == "smart":
+                    on = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on", "yes")
+                    self.update_config(lambda cfg: cfg.__setitem__("smart", on))
+                    self.force_eval = True
                 elif key.startswith("keepAwake.") and key.split(".", 1)[1] in DEFAULT_CONFIG["keepAwake"]:
                     sub = key.split(".", 1)[1]
                     self.update_config(lambda cfg: cfg.setdefault("keepAwake", {}).__setitem__(sub, bool(value)))
@@ -1126,8 +1186,9 @@ class Napd:
             else:
                 status = "waiting"
             nap_at = 0
+            app_wait = app.wait_s if app.wait_s is not None else wait
             if status == "waiting" and app.hidden_since is not None:
-                nap_at = int(round(offset + app.hidden_since + wait))
+                nap_at = int(round(offset + app.hidden_since + app_wait))
             napped_since = 0
             if app.napping and app.napped_since is not None:
                 napped_since = int(round(offset + app.napped_since))
@@ -1144,6 +1205,8 @@ class Napd:
                 "savedSeconds": int(app.saved_s),
                 "backgroundCpu": round((app.bg_rate or 0.0) * 100.0),
                 "never": class_matches(app.name, never) or any(class_matches(c, never) for c in app.classes),
+                "waitSeconds": int(round(app_wait)),
+                "factors": list(app.factors)[:6] if status in ("waiting", "napping") else [],
             })
         order = {"napping": 0, "waiting": 1, "held": 2, "visible": 3}
         apps.sort(key=lambda a: (order.get(a["status"], 9), a["napAt"], a["name"].lower()))
@@ -1154,6 +1217,10 @@ class Napd:
             "enabled": self.cfg["enabled"],
             "pausedUntil": int(self.paused_until) if self.paused_until > wall else 0,
             "napAfterMinutes": self.cfg["napAfterMinutes"],
+            "smart": self.cfg["smart"],
+            "power": {"onBattery": bool(self.power[0]), "percent": self.power[1] if self.power[1] is not None else -1},
+            "focus": bool(self.focus),
+            "habits": self.habit_list(wait),
             "keepAwake": self.cfg["keepAwake"],
             "breatheEvery": round(self.breathe_interval(), 1),
             "breatheMs": self.cfg["breatheMs"],
@@ -1165,6 +1232,15 @@ class Napd:
             "backgroundCpu": round(sum((a.bg_rate or 0.0) for a in self.apps.values() if not a.visible and not a.napping) * 100.0),
             "apps": apps[:64],
         }
+
+    def habit_list(self, base):
+        """The apps Nap knows best, for the Insights tab."""
+        out = [smart.habit_summary(k, h, base) for k, h in self.habits.apps.items() if len(h.get("gaps") or []) >= 1]
+        out.sort(key=lambda h: (-h["returns"], h["klass"]))
+        names = {a.key: a.name for a in self.apps.values()}
+        for h in out:
+            h["name"] = names.get(h["klass"], h["klass"])[:120]
+        return out[:8]
 
     def write_state(self, force=False):
         """Writes the panel's state when it changed (napAt and nappedSince
@@ -1250,11 +1326,13 @@ class Napd:
                 if now - last_stats_save >= 60:
                     last_stats_save = now
                     self.save_stats()
+                    self.save_habits()
                 self.dirty.wait(TICK)
         finally:
             self.stop.set()
             self.thaw_all("stop")
             self.save_stats()
+            self.save_habits()
             self.write_stopped_state()
             try:
                 os.unlink(FROZEN_RECORD)

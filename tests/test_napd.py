@@ -130,6 +130,7 @@ class FreezerIntegration(unittest.TestCase):
         cfg_dir = os.path.join(os.environ["XDG_CONFIG_HOME"], "omarchy", "nap")
         shutil.rmtree(cfg_dir, ignore_errors=True)
         self.d = napd.Napd()
+        self.d.habits.apps = {}
         self.d.cfg["napAfterMinutes"] = 1
         self.thread = threading.Thread(target=self.d.run, daemon=True)
         self.thread.start()
@@ -180,6 +181,33 @@ class FreezerIntegration(unittest.TestCase):
         self.hypr.set_workspace(2)
         self.wait(lambda: not self.frozen("spin") and not spin.napping, "spinner thawed")
         self.assertLess(time.monotonic() - t0, 0.5)
+
+    def test_smart_mode_learns_a_restless_nap_and_sees_focus(self):
+        self.d.habits.apps = {}
+        self.assertTrue(self.ctl({"cmd": "nap", "arg": "Spinner"})["ok"])
+        self.wait(lambda: self.app("spin").napping, "napping")
+        self.hypr.set_workspace(2)   # back within a minute: a restless nap
+        self.wait(lambda: not self.app("spin").napping, "woke")
+        habit = self.d.habits.get("spinner")
+        self.assertEqual(habit["restless"], 1.0)
+        self.hypr.set_workspace(1)
+        self.hypr.active = {"class": "Game", "fullscreen": 2}
+        self.d.dirty.set()
+        self.wait(lambda: self.d.focus, "focus seen")
+        self.d.force_eval = True
+        self.d.dirty.set()
+        self.wait(lambda: "restless" in self.app("spin").factors and "focus" in self.app("spin").factors, "factors")
+        snap = self.d.snapshot()
+        row = [a for a in snap["apps"] if a["klass"] == "Spinner"][0]
+        self.assertTrue(snap["focus"])
+        self.assertEqual(row["waitSeconds"], int(round(self.app("spin").wait_s)))
+        # Off: the plain wait again.
+        self.assertTrue(self.ctl({"cmd": "set", "key": "smart", "value": False})["ok"])
+        self.d.force_eval = True
+        self.d.dirty.set()
+        self.wait(lambda: self.app("spin").factors == [] and self.app("spin").wait_s == self.d.cfg["napAfterMinutes"] * 60.0, "plain wait")
+        self.assertTrue(self.ctl({"cmd": "forget", "arg": "Spinner"})["ok"])
+        self.assertIsNone(self.d.habits.get("spinner"))
 
     def test_not_due_yet_stays_awake(self):
         self.d.force_eval = True

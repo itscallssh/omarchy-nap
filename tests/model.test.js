@@ -4,7 +4,7 @@ const path = require("path")
 const assert = require("assert")
 
 const src = fs.readFileSync(path.join(__dirname, "..", "Model.js"), "utf8").replace(".pragma library", "")
-const M = new Function(src + "\nreturn { parseState, shortDuration, clock, waitProgress, mode, bars, cursorTargets, moveCursor, cleanText, groupOf, sortApps, groupCounts, freedCpu, hourStart }")()
+const M = new Function(src + "\nreturn { parseState, shortDuration, clock, waitProgress, mode, bars, cursorTargets, moveCursor, cleanText, groupOf, sortApps, groupCounts, freedCpu, hourStart, nextTab, cleanFactors }")()
 
 let passed = 0
 function test(name, fn) { fn(); passed++; console.log("ok - " + name) }
@@ -83,8 +83,14 @@ test("bars", () => {
 })
 
 test("keyboard cursor", () => {
-  const t = M.cursorTargets(3)
-  assert.deepStrictEqual(t.map(x => x.kind), ["app", "app", "app", "slider", "pause", "wake"])
+  const t = M.cursorTargets(3, "apps")
+  assert.deepStrictEqual(t.map(x => x.kind), ["pause", "wake", "app", "app", "app"])
+  assert.deepStrictEqual(M.cursorTargets(3, "insights"), [])
+  const st = M.cursorTargets(3, "settings").map(x => x.kind)
+  assert.deepStrictEqual(st, ["smart", "slider", "keep", "keep", "keep", "keep", "keep", "keep", "forget"])
+  assert.strictEqual(M.nextTab("apps", 1), "insights")
+  assert.strictEqual(M.nextTab("apps", -1), "settings")
+  assert.strictEqual(M.nextTab("bogus", 1), "insights")
   assert.strictEqual(M.moveCursor(-1, 1, 6), 0)
   assert.strictEqual(M.moveCursor(-1, -1, 6), 5)
   assert.strictEqual(M.moveCursor(5, 1, 6), 5)
@@ -113,6 +119,21 @@ test("chart hours", () => {
   assert.strictEqual(M.hourStart(23, now).getHours(), 13)
   assert.strictEqual(M.hourStart(0, now).getHours(), 14)
   assert.strictEqual(M.hourStart(0, now).getDate(), 2)
+})
+
+test("smart fields are validated", () => {
+  const st = M.parseState(JSON.stringify({ running: true, smart: false, focus: true,
+    power: { onBattery: true, percent: 140 },
+    habits: [{ klass: "discord", name: "discord", returns: 6, typicalGap: 280, learnedWait: 420, factors: ["habit.longer", "evil"] }, 7],
+    apps: [{ id: "a", name: "x", status: "waiting", waitSeconds: 420, factors: ["battery", "battery", "<b>"] }] }))
+  assert.strictEqual(st.smart, false)
+  assert.strictEqual(st.focus, true)
+  assert.deepStrictEqual(st.power, { onBattery: true, percent: 100 })
+  assert.strictEqual(st.habits.length, 1)
+  assert.deepStrictEqual(st.habits[0].factors, ["habit.longer"])
+  assert.deepStrictEqual(st.apps[0].factors, ["battery"])
+  assert.strictEqual(st.apps[0].waitSeconds, 420)
+  assert.strictEqual(M.parseState(JSON.stringify({ running: true })).smart, true)
 })
 
 console.log(passed + " model tests passed")

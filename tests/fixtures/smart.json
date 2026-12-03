@@ -1,0 +1,249 @@
+{
+ "version": "1.0.0",
+ "running": true,
+ "enabled": true,
+ "pausedUntil": 0,
+ "napAfterMinutes": 5,
+ "keepAwake": {
+  "audio": true,
+  "camera": true,
+  "microphone": true,
+  "screenShare": true,
+  "downloads": true,
+  "clipboard": true
+ },
+ "breatheEvery": 2.5,
+ "breatheMs": 250,
+ "napping": 3,
+ "todaySaved": 2875,
+ "todayNaps": 14,
+ "totalSaved": 19260,
+ "hours": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  40,
+  120,
+  300,
+  260,
+  180,
+  90,
+  210,
+  380,
+  420,
+  310,
+  150,
+  60,
+  0,
+  0,
+  140,
+  215
+ ],
+ "backgroundCpu": 12,
+ "apps": [
+  {
+   "id": "app-Hyprland-chromium-1.scope",
+   "name": "chromium",
+   "klass": "chromium",
+   "windows": 3,
+   "workspaces": [
+    "3"
+   ],
+   "status": "napping",
+   "reason": "",
+   "napAt": 0,
+   "nappedSince": 1520,
+   "savedSeconds": 1410,
+   "backgroundCpu": 18,
+   "never": false,
+   "waitSeconds": 300,
+   "factors": []
+  },
+  {
+   "id": "app-Hyprland-discord-2.scope",
+   "name": "discord",
+   "klass": "discord",
+   "windows": 1,
+   "workspaces": [
+    "5"
+   ],
+   "status": "napping",
+   "reason": "",
+   "napAt": 0,
+   "nappedSince": 640,
+   "savedSeconds": 820,
+   "backgroundCpu": 9,
+   "never": false,
+   "waitSeconds": 300,
+   "factors": []
+  },
+  {
+   "id": "app-Hyprland-obsidian-3.scope",
+   "name": "obsidian",
+   "klass": "obsidian",
+   "windows": 1,
+   "workspaces": [
+    "4"
+   ],
+   "status": "napping",
+   "reason": "",
+   "napAt": 0,
+   "nappedSince": 95,
+   "savedSeconds": 61,
+   "backgroundCpu": 3,
+   "never": false,
+   "waitSeconds": 300,
+   "factors": []
+  },
+  {
+   "id": "app-Hyprland-signal-4.scope",
+   "name": "Signal",
+   "klass": "signal",
+   "windows": 1,
+   "workspaces": [
+    "6"
+   ],
+   "status": "waiting",
+   "reason": "",
+   "napAt": 131,
+   "nappedSince": 0,
+   "savedSeconds": 0,
+   "backgroundCpu": 2,
+   "never": false,
+   "waitSeconds": 480,
+   "factors": [
+    "habit.longer"
+   ]
+  },
+  {
+   "id": "app-Hyprland-spotify-5.scope",
+   "name": "Spotify",
+   "klass": "spotify",
+   "windows": 1,
+   "workspaces": [
+    "7"
+   ],
+   "status": "held",
+   "reason": "audio",
+   "napAt": 0,
+   "nappedSince": 0,
+   "savedSeconds": 0,
+   "backgroundCpu": 4,
+   "never": false,
+   "waitSeconds": 300,
+   "factors": []
+  },
+  {
+   "id": "app-Hyprland-alacritty-6.scope",
+   "name": "Alacritty",
+   "klass": "Alacritty",
+   "windows": 2,
+   "workspaces": [
+    "1"
+   ],
+   "status": "visible",
+   "reason": "",
+   "napAt": 0,
+   "nappedSince": 0,
+   "savedSeconds": 0,
+   "backgroundCpu": 0,
+   "never": true,
+   "waitSeconds": 300,
+   "factors": []
+  },
+  {
+   "id": "x7",
+   "name": "Zoom",
+   "klass": "zoom",
+   "windows": 1,
+   "workspaces": [
+    "8"
+   ],
+   "status": "held",
+   "reason": "camera",
+   "napAt": 0,
+   "nappedSince": 0,
+   "savedSeconds": 0,
+   "backgroundCpu": 7,
+   "never": false,
+   "waitSeconds": 180,
+   "factors": []
+  },
+  {
+   "id": "x9",
+   "name": "Slack",
+   "klass": "Slack",
+   "windows": 1,
+   "workspaces": [
+    "6"
+   ],
+   "status": "waiting",
+   "reason": "",
+   "napAt": 95,
+   "nappedSince": 0,
+   "savedSeconds": 0,
+   "backgroundCpu": 31,
+   "never": false,
+   "waitSeconds": 108,
+   "factors": [
+    "heavy",
+    "battery"
+   ]
+  }
+ ],
+ "smart": true,
+ "focus": false,
+ "power": {
+  "onBattery": true,
+  "percent": 64
+ },
+ "habits": [
+  {
+   "klass": "discord",
+   "name": "discord",
+   "returns": 14,
+   "typicalGap": 250,
+   "learnedWait": 520,
+   "naps": 9,
+   "factors": [
+    "habit.longer"
+   ]
+  },
+  {
+   "klass": "signal",
+   "name": "Signal",
+   "returns": 9,
+   "typicalGap": 340,
+   "learnedWait": 480,
+   "naps": 4,
+   "factors": [
+    "habit.longer"
+   ]
+  },
+  {
+   "klass": "obsidian",
+   "name": "obsidian",
+   "returns": 6,
+   "typicalGap": 5400,
+   "learnedWait": 150,
+   "naps": 7,
+   "factors": [
+    "habit.sooner"
+   ]
+  },
+  {
+   "klass": "chromium",
+   "name": "chromium",
+   "returns": 11,
+   "typicalGap": 40,
+   "learnedWait": 300,
+   "naps": 12,
+   "factors": []
+  }
+ ]
+}

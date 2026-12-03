@@ -41,7 +41,8 @@ Panel {
   readonly property var groups: Model.groupCounts(apps)
   readonly property int freedCpu: Model.freedCpu(apps)
   property int chartHover: -1
-  readonly property var targets: Model.cursorTargets(apps.length)
+  property string tab: "apps"
+  readonly property var targets: Model.cursorTargets(apps.length, tab)
   readonly property bool sleeping: mode === "napping"
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -79,8 +80,11 @@ Panel {
     if (!app) return ""
     if (app.status === "napping") return fill(strings.t("row.napping"), [dur(nowSec - app.nappedSince)])
     if (app.status === "waiting") {
-      var hidden = Math.max(0, (napState.napAfterMinutes || 5) * 60 - Math.max(0, app.napAt - nowSec))
-      return fill(strings.t("row.offScreen"), [dur(hidden)])
+      var wait = app.waitSeconds > 0 ? app.waitSeconds : (napState.napAfterMinutes || 5) * 60
+      var hidden = Math.max(0, wait - Math.max(0, app.napAt - nowSec))
+      var line = fill(strings.t("row.offScreen"), [dur(hidden)])
+      var why = factorText(app)
+      return why ? fill(strings.t("row.because"), [line, why]) : line
     }
     if (app.never) return strings.t("reason.never")
     if (app.status === "visible") return strings.t("row.onScreen")
@@ -89,7 +93,8 @@ Panel {
 
   function subtitleIconFor(app) {
     if (!app) return ""
-    if (app.status === "napping" || app.status === "waiting") return ""
+    if (app.status === "waiting") return app.factors && app.factors.length > 0 ? factorIcons[app.factors[0]] || "" : ""
+    if (app.status === "napping") return ""
     if (app.never) return reasonIcons.never
     if (app.status === "visible") return reasonIcons.visible
     return reasonIcons[app.reason] || ""
@@ -107,6 +112,16 @@ Panel {
     if (app && app.status === "waiting") return Commons.Color.warning
     if (app && app.status === "napping") return accent
     return Qt.rgba(fg.r, fg.g, fg.b, 0.55)
+  }
+
+  readonly property color modeColor: mode === "napping" ? accent
+    : mode === "paused" ? Commons.Color.warning
+    : mode === "watching" ? Qt.rgba(fg.r, fg.g, fg.b, 0.75)
+    : Commons.Color.muted
+
+  readonly property string statusLine: {
+    var s = mode === "stopped" ? strings.t("status.stopped") : strings.t("status." + mode)
+    return s.toUpperCase()
   }
 
   readonly property string heroHeadline: {
@@ -135,6 +150,39 @@ Panel {
     var peak = 0
     for (var i = 0; i < hours.length; i++) peak = Math.max(peak, hours[i])
     return peak > 0 ? fill(strings.t("chart.peak"), [dur(peak)]) : ""
+  }
+
+  readonly property var factorIcons: ({
+    "habit.longer": "\u{F02DA}",  // md-history
+    "habit.sooner": "\u{F02DA}",
+    restless: "\u{F0954}",        // md-clock
+    heavy: "\u{F061A}",           // md-chip
+    battery: "\u{F0079}",         // md-battery
+    lowBattery: "\u{F0083}",      // md-battery_alert
+    focus: "\u{F0293}"            // md-fullscreen
+  })
+
+  // The live conditions smart mode is reacting to, as chips on the Apps tab.
+  readonly property var conditions: {
+    var out = []
+    if (!napState.smart || mode === "off" || mode === "paused" || mode === "stopped") return out
+    var p = napState.power || {}
+    if (p.onBattery) {
+      var low = p.percent >= 0 && p.percent <= 20
+      out.push({ icon: factorIcons[low ? "lowBattery" : "battery"],
+                 text: fill(strings.t(low ? "cond.lowBattery" : "cond.battery"), [fmt(Math.max(0, p.percent))]),
+                 warn: low })
+    }
+    if (napState.focus) out.push({ icon: factorIcons.focus, text: strings.t("cond.focus"), warn: false })
+    var learned = 0
+    for (var i = 0; i < (napState.habits || []).length; i++) if (napState.habits[i].factors.length > 0) learned++
+    if (learned > 0) out.push({ icon: "\u{F0674}", text: fill(strings.tn("cond.learned", learned), [fmt(learned)]), warn: false })
+    return out
+  }
+
+  function factorText(app) {
+    if (!app || !app.factors || app.factors.length === 0) return ""
+    return strings.t("factor." + app.factors[0])
   }
 
   // ---------- talking to napd
@@ -188,6 +236,7 @@ Panel {
       cursor = -1
       cursorActive = false
       lastError = ""
+      tab = "apps"
       stateFile.reload()
     }
   }
@@ -200,12 +249,43 @@ Panel {
     if (t && t.kind === "app" && panel.loadedContent) panel.loadedContent.revealRow(t.index)
   }
 
+  function setTab(value) {
+    if (value === tab) return
+    tab = value
+    cursor = -1
+    cursorActive = false
+  }
+
   function activate() {
     var t = targets[cursor]
     if (!t) return
     if (t.kind === "app") primaryFor(apps[t.index])
     else if (t.kind === "pause") togglePause()
     else if (t.kind === "wake") command(["wake", "all"])
+    else if (t.kind === "smart") command(["set", "smart", napState.smart ? "false" : "true"])
+    else if (t.kind === "keep") toggleKeep(t.key)
+    else if (t.kind === "forget") command(["forget", "all"])
+  }
+
+  function toggleKeep(key) {
+    var on = !(napState.keepAwake && napState.keepAwake[key] === false)
+    command(["set", "keepAwake." + key, on ? "false" : "true"])
+  }
+
+  function cursorOnKeep(key) {
+    var t = cursorActive ? targets[cursor] : null
+    return !!t && t.kind === "keep" && t.key === key
+  }
+
+  function targetIndex(kind, key) {
+    for (var i = 0; i < targets.length; i++)
+      if (targets[i].kind === kind && (key === undefined || targets[i].key === key)) return i
+    return -1
+  }
+
+  function hoverTarget(kind, key) {
+    var i = targetIndex(kind, key)
+    if (i >= 0) { cursorActive = true; cursor = i }
   }
 
   function nudgeSlider(dx) {
@@ -272,7 +352,40 @@ Panel {
     }
   }
 
+  // ---------- the app list's model
+  //
+  // A ListModel kept in step with napd's list, one row per app id, so rows
+  // slide between groups instead of the whole list being rebuilt.
+
+  ListModel { id: appModel }
+
+  function syncApps() {
+    var want = apps
+    var ids = {}
+    for (var i = 0; i < want.length; i++) ids[want[i].id] = true
+    for (var r = appModel.count - 1; r >= 0; r--)
+      if (!ids[appModel.get(r).uid]) appModel.remove(r, 1)
+    for (var j = 0; j < want.length; j++) {
+      var a = want[j]
+      var payload = JSON.stringify(a)
+      var group = Model.groupOf(a)
+      var found = -1
+      for (var k = j; k < appModel.count; k++) if (appModel.get(k).uid === a.id) { found = k; break }
+      if (found < 0) appModel.insert(j, { uid: a.id, group: group, payload: payload })
+      else {
+        if (found !== j) appModel.move(found, j, 1)
+        var row = appModel.get(j)
+        if (row.payload !== payload) appModel.setProperty(j, "payload", payload)
+        if (row.group !== group) appModel.setProperty(j, "group", group)
+      }
+    }
+  }
+
+  onAppsChanged: syncApps()
+
   // ---------- panel
+
+  readonly property real side: Style.space(452)
 
   KeyboardPanel {
     id: panel
@@ -281,380 +394,792 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(400))
-    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
+    contentWidth: panel.fittedContentWidth(root.side)
+    contentHeight: panel.fittedContentHeight(root.side - panel.verticalContentInset)
 
     content: PanelKeyCatcher {
       id: keys
       anchors.fill: parent
-      implicitHeight: body.implicitHeight
+      implicitHeight: root.side
 
       function revealRow(index) {
-        var item = rowsRepeater.itemAt(index)
-        if (!item) return
-        var y = item.y
-        var h = item.height
-        if (y < appsFlick.contentY) appsFlick.contentY = y
-        else if (y + h > appsFlick.contentY + appsFlick.height)
-          appsFlick.contentY = y + h - appsFlick.height
+        appList.positionViewAtIndex(index, ListView.Contain)
       }
 
       onMoveRequested: function(dx, dy) {
-        if (!root.cursorActive) { root.cursorActive = true; root.cursor = 0; return }
-        if (dy !== 0) root.moveCursor(dy)
-        else if (dx !== 0 && root.cursorOn("slider")) root.nudgeSlider(dx)
+        if (dx !== 0 && root.cursorOn("slider")) { root.nudgeSlider(dx); return }
+        if (dx !== 0) { root.setTab(Model.nextTab(root.tab, LayoutMirroring.enabled ? -dx : dx)); return }
+        if (!root.cursorActive) { root.cursorActive = true; root.cursor = dy > 0 ? 0 : root.targets.length - 1; return }
+        root.moveCursor(dy)
       }
       onActivateRequested: if (root.cursorActive) root.activate()
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text, modifiers) {
-        if (text === "w") root.command(["wake", "all"])
+        if (text === "1") root.setTab("apps")
+        else if (text === "2") root.setTab("insights")
+        else if (text === "3") root.setTab("settings")
+        else if (text === "w") root.command(["wake", "all"])
         else if (text === "p") root.togglePause()
+        else if (text === "s") root.command(["set", "smart", root.napState.smart ? "false" : "true"])
         else if (text === "n" && root.cursorOn("app"))
           root.toggleNever(root.apps[root.targets[root.cursor].index])
       }
 
-      Column {
-        id: body
+      // ---------- header
+      Item {
+        id: header
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        spacing: Style.space(14)
+        implicitHeight: Math.max(moon.implicitHeight, titleCol.implicitHeight, power.implicitHeight)
+        height: implicitHeight
 
-        // ---------- hero
-        HeroCard {
-          width: parent.width
-          mode: root.mode
-          title: strings.t("title")
-          statusText: root.mode === "stopped" ? strings.t("status.stopped") : strings.t("status." + root.mode)
-          headline: root.heroHeadline
-          detail: root.heroDetail
-          switchVisible: root.mode !== "stopped"
-          switchChecked: root.napState.enabled === true
-          switchBusy: root.busyCommand === "on" || root.busyCommand === "off"
-          animate: root.opened
+        NapMoon {
+          id: moon
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
           foreground: root.fg
           accent: root.accent
           fontFamily: root.fontFamily
-          onSwitchToggled: function(checked) { root.command([checked ? "off" : "on"]) }
+          sleeping: root.sleeping
+          running: root.opened
         }
 
-        Button {
-          visible: root.mode === "stopped"
-          text: strings.t("stopped.start")
-          bordered: true
-          foreground: root.fg
-          accent: root.accent
-          fontFamily: root.fontFamily
-          onClicked: root.command(["setup"])
-        }
-
-        // ---------- stats
-        Row {
-          visible: root.mode !== "stopped"
-          width: parent.width
-          spacing: Style.space(8)
-          readonly property real tileWidth: (width - spacing * 2) / 3
-
-          StatTile {
-            width: parent.tileWidth
-            // md-weather_night
-            icon: "\u{F0594}"
-            value: root.fmt(root.napState.napping || 0)
-            caption: strings.t("stat.napping")
-            highlight: root.sleeping
-            foreground: root.fg
-            accent: root.accent
-            fontFamily: root.fontFamily
-          }
-          StatTile {
-            width: parent.tileWidth
-            // md-lightning_bolt
-            icon: "\u{F140B}"
-            value: root.dur(root.napState.todaySaved || 0)
-            caption: strings.t("stat.saved")
-            foreground: root.fg
-            accent: root.accent
-            fontFamily: root.fontFamily
-          }
-          StatTile {
-            width: parent.tileWidth
-            // md-sleep
-            icon: "\u{F04B2}"
-            value: root.fmt(root.napState.todayNaps || 0)
-            caption: strings.t("stat.naps")
-            foreground: root.fg
-            accent: root.accent
-            fontFamily: root.fontFamily
-          }
-        }
-
-        // ---------- chart
         Column {
-          visible: root.mode !== "stopped"
-          width: parent.width
-          spacing: Style.space(6)
+          id: titleCol
+          anchors.left: moon.right
+          anchors.leftMargin: Style.space(6)
+          anchors.right: headerActions.left
+          anchors.rightMargin: Style.space(10)
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(4)
 
-          Item {
-            width: parent.width
-            implicitHeight: chartHeader.implicitHeight
+          Row {
+            spacing: Style.space(8)
 
-            PanelSectionHeader {
-              id: chartHeader
-              anchors.left: parent.left
-              anchors.right: readout.left
-              anchors.rightMargin: Style.space(8)
-              text: strings.t("section.saved")
-              foreground: root.fg
-              fontFamily: root.fontFamily
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: strings.t("title")
+              color: root.fg
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              font.bold: true
+            }
+
+            // Smart badge: sparkles while smart mode is on.
+            Rectangle {
+              anchors.verticalCenter: parent.verticalCenter
+              visible: root.mode !== "stopped" && root.napState.smart === true
+              implicitWidth: smartRow.implicitWidth + Style.space(12)
+              implicitHeight: smartRow.implicitHeight + Style.space(4)
+              radius: height / 2
+              color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14)
+              border.width: 1
+              border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.35)
+
+              Row {
+                id: smartRow
+                anchors.centerIn: parent
+                spacing: Style.space(4)
+
+                Text {
+                  id: sparkle
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  // md-creation
+                  text: "\u{F0674}"
+                  color: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+
+                  SequentialAnimation on rotation {
+                    running: root.opened && root.napState.smart === true
+                    loops: Animation.Infinite
+                    alwaysRunToEnd: true
+                    PauseAnimation { duration: 2600 }
+                    NumberAnimation { from: 0; to: 18; duration: 180; easing.type: Easing.OutCubic }
+                    NumberAnimation { from: 18; to: 0; duration: 260; easing.type: Easing.OutBack }
+                  }
+                }
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: strings.t("smart.badge").toUpperCase()
+                  color: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  font.letterSpacing: 1
+                }
+              }
+            }
+          }
+
+          Row {
+            spacing: Style.space(6)
+
+            Rectangle {
+              id: statusDot
+              anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(7)
+              height: width
+              radius: width / 2
+              color: root.modeColor
+
+              SequentialAnimation on opacity {
+                running: root.opened && root.sleeping
+                loops: Animation.Infinite
+                alwaysRunToEnd: true
+                NumberAnimation { from: 1; to: 0.3; duration: 1400; easing.type: Easing.InOutSine }
+                NumberAnimation { from: 0.3; to: 1; duration: 1400; easing.type: Easing.InOutSine }
+              }
             }
 
             Text {
-              id: readout
-              anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
-              text: root.chartReadout
-              color: root.chartHover >= 0 ? root.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.55)
+              text: root.statusLine
+              color: root.modeColor
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
-              font.bold: root.chartHover >= 0
+              font.bold: true
+              font.letterSpacing: 0.6
             }
-          }
-
-          SavingsChart {
-            width: parent.width
-            values: Model.bars(root.napState.hours || [])
-            foreground: root.fg
-            accent: root.accent
-            fontFamily: root.fontFamily
-            startLabel: strings.t("chart.start")
-            endLabel: strings.t("chart.now")
-            emptyLabel: strings.t("chart.empty")
-            onHoveredIndexChanged: root.chartHover = hoveredIndex
           }
         }
 
-        // ---------- apps
-        Column {
+        Row {
+          id: headerActions
+          anchors.right: power.left
+          anchors.rightMargin: Style.space(8)
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(2)
           visible: root.mode !== "stopped"
-          width: parent.width
-          spacing: Style.space(4)
 
-          Text {
-            visible: root.apps.length === 0
-            width: parent.width
-            horizontalAlignment: Text.AlignLeft
-            wrapMode: Text.WordWrap
-            textFormat: Text.PlainText
-            text: strings.t("apps.empty")
-            color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.55)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
+          PanelActionButton {
+            // md-play / md-pause
+            iconText: root.mode === "paused" ? "\u{F040A}" : "\u{F03E4}"
+            tooltipText: root.mode === "paused" ? strings.t("action.resume") : strings.t("action.pause")
+            enabled: root.napState.enabled === true
+            hasCursor: root.cursorOn("pause")
+            foreground: root.mode === "paused" ? Commons.Color.warning : root.fg
+            fontFamily: root.fontFamily
+            onHovered: function(h) { if (h) root.hoverTarget("pause") }
+            onClicked: root.togglePause()
           }
 
-          Item {
-            visible: root.apps.length > 0
-            width: parent.width
-            height: appsFlick.height
+          PanelActionButton {
+            // md-weather_sunny
+            iconText: "\u{F0599}"
+            tooltipText: strings.t("action.wakeAll")
+            enabled: (root.napState.napping || 0) > 0
+            hasCursor: root.cursorOn("wake")
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            onHovered: function(h) { if (h) root.hoverTarget("wake") }
+            onClicked: root.command(["wake", "all"])
+          }
+        }
 
-          Flickable {
-            id: appsFlick
-            visible: root.apps.length > 0
-            width: parent.width
-            height: Math.min(rowsColumn.implicitHeight, Style.space(372))
-            contentHeight: rowsColumn.implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            Behavior on contentY { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+        ToggleSwitch {
+          id: power
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          visible: root.mode !== "stopped"
+          checked: root.napState.enabled === true
+          busy: root.busyCommand === "on" || root.busyCommand === "off"
+          foreground: root.fg
+          accent: root.accent
+          onToggled: root.command([checked ? "off" : "on"])
+        }
+      }
 
-            Column {
-              id: rowsColumn
-              width: appsFlick.width
-              spacing: Style.space(1)
+      // ---------- tabs
+      TabBar {
+        id: tabBar
+        visible: root.mode !== "stopped"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: header.bottom
+        anchors.topMargin: Style.space(12)
+        current: root.tab
+        foreground: root.fg
+        accent: root.accent
+        fontFamily: root.fontFamily
+        tabs: [
+          // md-apps, md-chart_bar, md-tune
+          { value: "apps", label: strings.t("tab.apps"), icon: "\u{F003B}" },
+          { value: "insights", label: strings.t("tab.insights"), icon: "\u{F0128}" },
+          { value: "settings", label: strings.t("tab.settings"), icon: "\u{F062E}" }
+        ]
+        onPicked: function(value) { root.setTab(value) }
+      }
+
+      // ---------- pages
+      Item {
+        id: pages
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: tabBar.visible ? tabBar.bottom : header.bottom
+        anchors.topMargin: Style.space(12)
+        anchors.bottom: errorText.visible ? errorText.top : parent.bottom
+        anchors.bottomMargin: errorText.visible ? Style.space(6) : 0
+        clip: true
+
+        readonly property int index: Model.TABS.indexOf(root.tab)
+
+        // Not running: the one thing to do.
+        Column {
+          visible: root.mode === "stopped"
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(14)
+
+          Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: strings.t("stopped.body")
+            color: root.fg
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            lineHeight: 1.2
+          }
+
+          Button {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: strings.t("stopped.start")
+            bordered: true
+            foreground: root.fg
+            accent: root.accent
+            fontFamily: root.fontFamily
+            onClicked: root.command(["setup"])
+          }
+        }
+
+        // ===== Apps
+        TabPage {
+          id: appsPage
+          pageIndex: 0
+          currentIndex: pages.index
+          live: root.mode !== "stopped"
+
+          Column {
+            id: appsTop
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            spacing: Style.space(6)
+
+            Text {
+              width: parent.width
+              horizontalAlignment: Text.AlignLeft
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              text: root.heroHeadline
+              visible: text !== ""
+              color: root.fg
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.heading
+              font.bold: true
+            }
+
+            Text {
+              width: parent.width
+              horizontalAlignment: Text.AlignLeft
+              textFormat: Text.PlainText
+              wrapMode: Text.WordWrap
+              maximumLineCount: 2
+              elide: Text.ElideRight
+              text: root.heroDetail
+              color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.65)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: root.conditions.length > 0
 
               Repeater {
-                id: rowsRepeater
-                model: root.apps
+                model: root.conditions
 
-                Column {
-                  id: rowWrap
+                Rectangle {
+                  id: chip
                   required property var modelData
-                  required property int index
-                  readonly property string group: Model.groupOf(modelData)
-                  readonly property bool firstOfGroup: index === 0 || Model.groupOf(root.apps[index - 1]) !== group
-                  width: rowsColumn.width
+                  implicitWidth: chipRow.implicitWidth + Style.space(14)
+                  implicitHeight: chipRow.implicitHeight + Style.space(6)
+                  radius: height / 2
+                  readonly property color tint: modelData.warn ? Commons.Color.warning : root.accent
+                  color: Qt.rgba(tint.r, tint.g, tint.b, 0.12)
 
-                  GroupHeader {
-                    visible: rowWrap.firstOfGroup
-                    width: parent.width
-                    text: strings.t("group." + rowWrap.group)
-                    count: root.groups[rowWrap.group] || 0
-                    countText: root.fmt(root.groups[rowWrap.group] || 0)
-                    dotColor: rowWrap.group === "napping" ? root.accent
-                      : rowWrap.group === "waiting" ? Commons.Color.warning
-                      : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4)
-                    foreground: root.fg
-                    fontFamily: root.fontFamily
-                  }
+                  Row {
+                    id: chipRow
+                    anchors.centerIn: parent
+                    spacing: Style.space(5)
 
-                  AppRow {
-                    width: parent.width
-                    app: rowWrap.modelData
-                    subtitle: root.subtitleFor(rowWrap.modelData)
-                    subtitleIcon: root.subtitleIconFor(rowWrap.modelData)
-                    meta: root.metaFor(rowWrap.modelData)
-                    metaColor: root.metaColorFor(rowWrap.modelData)
-                    metaStrong: rowWrap.modelData.status === "waiting"
-                    progress: Model.waitProgress(rowWrap.modelData, root.nowSec, root.napState.napAfterMinutes)
-                    rowCursor: root.cursorActive && root.cursor === rowWrap.index
-                    foreground: root.fg
-                    accent: root.accent
-                    fontFamily: root.fontFamily
-                    wakeTip: strings.t("action.wake")
-                    napTip: strings.t("action.napNow")
-                    neverTip: strings.t("action.never")
-                    allowTip: strings.t("action.allow")
-                    onHovered: function(isHovered) { if (isHovered) { root.cursorActive = true; root.cursor = rowWrap.index } }
-                    onPrimaryAction: root.primaryFor(rowWrap.modelData)
-                    onNeverToggled: root.toggleNever(rowWrap.modelData)
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: chip.modelData.icon
+                      color: chip.tint
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: chip.modelData.text
+                      color: chip.tint
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
                   }
                 }
               }
             }
           }
 
-          // Fades the last row out while more are hidden below.
-          Rectangle {
+          Text {
+            visible: root.apps.length === 0
+            anchors.centerIn: appList
+            width: parent.width - Style.space(40)
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: strings.t("apps.empty")
+            color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.5)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          ListView {
+            id: appList
             anchors.left: parent.left
             anchors.right: parent.right
+            anchors.top: appsTop.bottom
+            anchors.topMargin: Style.space(4)
             anchors.bottom: parent.bottom
-            height: Style.space(28)
-            visible: appsFlick.contentY + appsFlick.height < appsFlick.contentHeight - 1
+            clip: true
+            model: appModel
+            spacing: Style.space(1)
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height
+
+            section.property: "group"
+            section.delegate: GroupHeader {
+              required property string section
+              width: ListView.view.width
+              text: strings.t("group." + section)
+              count: root.groups[section] || 0
+              countText: root.fmt(root.groups[section] || 0)
+              dotColor: section === "napping" ? root.accent
+                : section === "waiting" ? Commons.Color.warning
+                : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4)
+              foreground: root.fg
+              fontFamily: root.fontFamily
+            }
+
+            delegate: AppRow {
+              id: row
+              required property int index
+              required property string payload
+              readonly property var data: JSON.parse(payload)
+              width: ListView.view.width
+              app: data
+              subtitle: root.subtitleFor(data)
+              subtitleIcon: root.subtitleIconFor(data)
+              meta: root.metaFor(data)
+              metaColor: root.metaColorFor(data)
+              metaStrong: data.status === "waiting"
+              progress: data.status === "waiting" && data.waitSeconds > 0
+                ? Math.max(0, Math.min(1, 1 - (data.napAt - root.nowSec) / data.waitSeconds))
+                : Model.waitProgress(data, root.nowSec, root.napState.napAfterMinutes)
+              rowCursor: root.cursorActive && root.tab === "apps" && root.cursor === index + 2
+              foreground: root.fg
+              accent: root.accent
+              fontFamily: root.fontFamily
+              wakeTip: strings.t("action.wake")
+              napTip: strings.t("action.napNow")
+              neverTip: strings.t("action.never")
+              allowTip: strings.t("action.allow")
+              onHovered: function(isHovered) { if (isHovered) { root.cursorActive = true; root.cursor = row.index + 2 } }
+              onPrimaryAction: root.primaryFor(row.data)
+              onNeverToggled: root.toggleNever(row.data)
+            }
+
+            add: Transition {
+              ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Style.duration(240) }
+                NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: Style.duration(240); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+              }
+            }
+            remove: Transition {
+              ParallelAnimation {
+                NumberAnimation { property: "opacity"; to: 0; duration: Style.duration(180) }
+                NumberAnimation { property: "scale"; to: 0.94; duration: Style.duration(180) }
+              }
+            }
+            move: Transition {
+              NumberAnimation { properties: "y"; duration: Style.duration(260); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+            }
+            displaced: Transition {
+              NumberAnimation { properties: "y"; duration: Style.duration(260); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+              NumberAnimation { property: "opacity"; to: 1; duration: Style.duration(120) }
+              NumberAnimation { property: "scale"; to: 1; duration: Style.duration(120) }
+            }
+
+            WheelScroll { flickable: appList }
+          }
+
+          // Fades the last row out while more are hidden below.
+          Rectangle {
+            anchors.left: appList.left
+            anchors.right: appList.right
+            anchors.bottom: appList.bottom
+            height: Style.space(26)
+            visible: !appList.atYEnd && appList.contentHeight > appList.height
             gradient: Gradient {
               GradientStop { position: 0; color: "transparent" }
               GradientStop { position: 1; color: Commons.Color.popups.background }
             }
           }
+
+        }
+
+        // ===== Insights
+        TabPage {
+          id: insightsPage
+          pageIndex: 1
+          currentIndex: pages.index
+          live: root.mode !== "stopped"
+
+          Flickable {
+            id: insightsFlick
+            anchors.fill: parent
+            contentHeight: insightsCol.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height
+
+            WheelScroll { flickable: insightsFlick }
+
+            Column {
+              id: insightsCol
+              width: insightsFlick.width
+              spacing: Style.space(12)
+
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+                readonly property real tileWidth: (width - spacing * 2) / 3
+
+                StatTile {
+                  width: parent.tileWidth
+                  // md-lightning_bolt
+                  icon: "\u{F140B}"
+                  value: root.dur(root.napState.todaySaved || 0)
+                  caption: strings.t("stat.saved")
+                  highlight: (root.napState.todaySaved || 0) > 0
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                }
+                StatTile {
+                  width: parent.tileWidth
+                  // md-sleep
+                  icon: "\u{F04B2}"
+                  value: root.fmt(root.napState.todayNaps || 0)
+                  caption: strings.t("stat.naps")
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                }
+                StatTile {
+                  width: parent.tileWidth
+                  // md-history
+                  icon: "\u{F02DA}"
+                  value: root.dur(root.napState.totalSaved || 0)
+                  caption: strings.t("stat.total")
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                }
+              }
+
+              Column {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Item {
+                  width: parent.width
+                  implicitHeight: chartHeader.implicitHeight
+
+                  PanelSectionHeader {
+                    id: chartHeader
+                    anchors.left: parent.left
+                    anchors.right: readout.left
+                    anchors.rightMargin: Style.space(8)
+                    text: strings.t("section.saved")
+                    foreground: root.fg
+                    fontFamily: root.fontFamily
+                  }
+
+                  Text {
+                    id: readout
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: root.chartReadout
+                    color: root.chartHover >= 0 ? root.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.55)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: root.chartHover >= 0
+                  }
+                }
+
+                SavingsChart {
+                  width: parent.width
+                  values: Model.bars(root.napState.hours || [])
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  startLabel: strings.t("chart.start")
+                  endLabel: strings.t("chart.now")
+                  emptyLabel: strings.t("chart.empty")
+                  onHoveredIndexChanged: root.chartHover = hoveredIndex
+                }
+              }
+
+              Column {
+                width: parent.width
+                spacing: Style.space(2)
+
+                PanelSectionHeader {
+                  text: strings.t("section.learned")
+                  foreground: root.fg
+                  fontFamily: root.fontFamily
+                }
+
+                Text {
+                  visible: (root.napState.habits || []).length === 0
+                  width: parent.width
+                  horizontalAlignment: Text.AlignLeft
+                  wrapMode: Text.WordWrap
+                  textFormat: Text.PlainText
+                  text: root.napState.smart ? strings.t("learned.empty") : strings.t("learned.off")
+                  color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.5)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  topPadding: Style.space(4)
+                }
+
+                Repeater {
+                  model: root.napState.habits || []
+
+                  HabitRow {
+                    required property var modelData
+                    width: parent.width
+                    name: modelData.name
+                    ratio: modelData.learnedWait / Math.max(60, (root.napState.napAfterMinutes || 5) * 60)
+                    waitText: root.fill(strings.t("learned.waits"), [root.dur(modelData.learnedWait)])
+                    detail: root.fill(strings.tn("learned.detail", modelData.returns), [root.dur(modelData.typicalGap), root.fmt(modelData.returns)])
+                      + (modelData.factors.indexOf("restless") >= 0 ? strings.t("learned.sep") + strings.t("factor.restless") : "")
+                    foreground: root.fg
+                    accent: root.accent
+                    fontFamily: root.fontFamily
+                  }
+                }
+              }
+            }
           }
         }
 
-        // ---------- wait slider
-        CursorSurface {
-          visible: root.mode !== "stopped"
-          width: parent.width
-          implicitHeight: sliderColumn.implicitHeight + Style.space(12)
-          hasCursor: root.cursorOn("slider")
-          foreground: root.fg
-          accent: root.accent
+        // ===== Settings
+        TabPage {
+          id: settingsPage
+          pageIndex: 2
+          currentIndex: pages.index
+          live: root.mode !== "stopped"
 
-          Column {
-            id: sliderColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: Style.space(8)
-            anchors.rightMargin: Style.space(8)
-            spacing: Style.space(6)
+          Flickable {
+            id: settingsFlick
+            anchors.fill: parent
+            contentHeight: settingsCol.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height
 
-            Item {
-              width: parent.width
-              implicitHeight: sliderLabel.implicitHeight
+            WheelScroll { flickable: settingsFlick }
 
-              Text {
-                id: sliderLabel
-                anchors.left: parent.left
-                textFormat: Text.PlainText
-                text: strings.t("slider.label")
-                color: root.fg
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.body
+            Column {
+              id: settingsCol
+              width: settingsFlick.width
+              spacing: Style.space(10)
+
+              Toggle {
+                width: parent.width
+                label: strings.t("smart.label")
+                description: strings.t("smart.description")
+                checked: root.napState.smart === true
+                hasCursor: root.cursorOn("smart")
+                foreground: root.fg
+                accent: root.accent
+                fontFamily: root.fontFamily
+                titleSize: Style.font.body
+                onHovered: function(h) { if (h) root.hoverTarget("smart") }
+                onClicked: root.command(["set", "smart", root.napState.smart ? "false" : "true"])
+              }
+
+              CursorSurface {
+                width: parent.width
+                implicitHeight: sliderColumn.implicitHeight + Style.space(12)
+                hasCursor: root.cursorOn("slider")
+                foreground: root.fg
+                accent: root.accent
+
+                Column {
+                  id: sliderColumn
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.leftMargin: Style.space(8)
+                  anchors.rightMargin: Style.space(8)
+                  spacing: Style.space(6)
+
+                  Item {
+                    width: parent.width
+                    implicitHeight: sliderLabel.implicitHeight
+
+                    Text {
+                      id: sliderLabel
+                      anchors.left: parent.left
+                      textFormat: Text.PlainText
+                      text: root.napState.smart ? strings.t("slider.labelSmart") : strings.t("slider.label")
+                      color: root.fg
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                    }
+
+                    Text {
+                      anchors.right: parent.right
+                      textFormat: Text.PlainText
+                      text: root.minutesText(Math.round(waitSlider.liveValue))
+                      color: root.accent
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      font.bold: true
+                    }
+                  }
+
+                  PanelSlider {
+                    id: waitSlider
+                    width: parent.width
+                    bar: root.bar
+                    minimum: 1
+                    maximum: 60
+                    step: 1
+                    integer: true
+                    value: Math.min(60, root.napState.napAfterMinutes || 5)
+                    onReleased: function(v) { root.command(["set", "napAfterMinutes", String(Math.round(v))]) }
+                  }
+                }
+              }
+
+              Column {
+                width: parent.width
+                spacing: Style.space(6)
+
+                PanelSectionHeader {
+                  text: strings.t("section.keepAwake")
+                  foreground: root.fg
+                  fontFamily: root.fontFamily
+                }
+
+                Grid {
+                  width: parent.width
+                  columns: 2
+                  columnSpacing: Style.space(6)
+                  rowSpacing: Style.space(6)
+
+                  Repeater {
+                    model: [
+                      { key: "audio", icon: "\u{F057E}" },
+                      { key: "microphone", icon: "\u{F036C}" },
+                      { key: "camera", icon: "\u{F0567}" },
+                      { key: "screenShare", icon: "\u{F1483}" },
+                      { key: "downloads", icon: "\u{F01DA}" },
+                      { key: "clipboard", icon: "\u{F0147}" }
+                    ]
+
+                    KeepChip {
+                      required property var modelData
+                      width: (settingsCol.width - Style.space(6)) / 2
+                      icon: modelData.icon
+                      label: strings.t("keep." + modelData.key)
+                      checked: !(root.napState.keepAwake && root.napState.keepAwake[modelData.key] === false)
+                      hasCursor: root.cursorOnKeep(modelData.key)
+                      foreground: root.fg
+                      accent: root.accent
+                      fontFamily: root.fontFamily
+                      onHovered: function(h) { if (h) root.hoverTarget("keep", modelData.key) }
+                      onClicked: root.toggleKeep(modelData.key)
+                    }
+                  }
+                }
+              }
+
+              Button {
+                // md-trash_can_outline
+                iconText: "\u{F0A7A}"
+                text: strings.t("action.forget")
+                bordered: true
+                enabled: (root.napState.habits || []).length > 0
+                hasCursor: root.cursorOn("forget")
+                foreground: root.fg
+                accent: root.accent
+                fontFamily: root.fontFamily
+                onHovered: function(h) { if (h) root.hoverTarget("forget") }
+                onClicked: root.command(["forget", "all"])
               }
 
               Text {
-                anchors.right: parent.right
+                width: parent.width
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
-                text: root.minutesText(Math.round(waitSlider.liveValue))
-                color: root.accent
+                text: strings.t("hint.keys")
+                color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4)
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.body
-                font.bold: true
+                font.pixelSize: Style.font.caption
               }
             }
-
-            PanelSlider {
-              id: waitSlider
-              width: parent.width
-              bar: root.bar
-              minimum: 1
-              maximum: 60
-              step: 1
-              integer: true
-              value: Math.min(60, root.napState.napAfterMinutes || 5)
-              onReleased: function(v) { root.command(["set", "napAfterMinutes", String(Math.round(v))]) }
-            }
           }
         }
+      }
 
-        // ---------- error
-        Text {
-          visible: root.lastError !== ""
-          width: parent.width
-          horizontalAlignment: Text.AlignLeft
-          wrapMode: Text.WordWrap
-          textFormat: Text.PlainText
-          text: root.lastError
-          color: Commons.Color.urgent
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.bodySmall
-        }
-
-        // ---------- footer
-        Row {
-          id: footerButtons
-          visible: root.mode !== "stopped"
-          spacing: Style.space(8)
-          anchors.right: parent.right
-          Button {
-            // md-play / md-pause
-            iconText: root.mode === "paused" ? "\u{F040A}" : "\u{F03E4}"
-            text: root.mode === "paused" ? strings.t("action.resume") : strings.t("action.pause")
-            bordered: true
-            enabled: root.napState.enabled === true
-            hasCursor: root.cursorOn("pause")
-            foreground: root.fg
-            accent: root.accent
-            fontFamily: root.fontFamily
-            onHovered: function(h) { if (h) { root.cursorActive = true; root.cursor = root.targets.length - 2 } }
-            onClicked: root.togglePause()
-          }
-
-          Button {
-            // md-weather_sunny
-            iconText: "\u{F0599}"
-            text: strings.t("action.wakeAll")
-            bordered: true
-            enabled: (root.napState.napping || 0) > 0
-            hasCursor: root.cursorOn("wake")
-            foreground: root.fg
-            accent: root.accent
-            fontFamily: root.fontFamily
-            onHovered: function(h) { if (h) { root.cursorActive = true; root.cursor = root.targets.length - 1 } }
-            onClicked: root.command(["wake", "all"])
-          }
-        }
-
-        Text {
-          visible: root.mode !== "stopped"
-          width: parent.width
-          horizontalAlignment: Text.AlignHCenter
-          textFormat: Text.PlainText
-          elide: Text.ElideRight
-          text: strings.t("hint.keys")
-          color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.38)
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-        }
+      // ---------- error
+      Text {
+        id: errorText
+        visible: root.lastError !== ""
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        horizontalAlignment: Text.AlignLeft
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+        text: root.lastError
+        color: Commons.Color.urgent
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
       }
     }
   }

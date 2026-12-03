@@ -26,6 +26,19 @@ var REASONS = {
   error: true, paused: true, off: true
 }
 
+var FACTORS = {
+  "habit.longer": true, "habit.sooner": true, restless: true, heavy: true,
+  battery: true, lowBattery: true, focus: true
+}
+
+function cleanFactors(list) {
+  var out = []
+  if (!Array.isArray(list)) return out
+  for (var i = 0; i < list.length && out.length < 6; i++)
+    if (FACTORS[list[i]] && out.indexOf(list[i]) < 0) out.push(list[i])
+  return out
+}
+
 // The daemon's state file, bounded and validated. Anything malformed comes
 // back as a stopped daemon rather than a half-drawn panel.
 function parseState(raw) {
@@ -58,11 +71,33 @@ function parseState(raw) {
       nappedSince: clampInt(a.nappedSince, 0, 4102444800, 0),
       savedSeconds: clampInt(a.savedSeconds, 0, 1e9, 0),
       backgroundCpu: clampInt(a.backgroundCpu, 0, 6400, 0),
-      never: a.never === true
+      never: a.never === true,
+      waitSeconds: clampInt(a.waitSeconds, 0, 86400, 0),
+      factors: cleanFactors(a.factors)
     })
   }
   var keep = data.keepAwake && typeof data.keepAwake === "object" ? data.keepAwake : {}
+  var power = data.power && typeof data.power === "object" ? data.power : {}
+  var habits = []
+  var srcHabits = Array.isArray(data.habits) ? data.habits : []
+  for (var k = 0; k < srcHabits.length && habits.length < 8; k++) {
+    var hb = srcHabits[k]
+    if (!hb || typeof hb !== "object") continue
+    habits.push({
+      klass: cleanText(hb.klass, 120),
+      name: cleanText(hb.name, 120) || cleanText(hb.klass, 120) || "?",
+      returns: clampInt(hb.returns, 0, 1e6, 0),
+      typicalGap: clampInt(hb.typicalGap, 0, 7 * 86400, 0),
+      learnedWait: clampInt(hb.learnedWait, 0, 86400, 0),
+      naps: clampInt(hb.naps, 0, 1e9, 0),
+      factors: cleanFactors(hb.factors)
+    })
+  }
   return {
+    smart: data.smart !== false,
+    focus: data.focus === true,
+    power: { onBattery: power.onBattery === true, percent: clampInt(power.percent, -1, 100, -1) },
+    habits: habits,
     running: true,
     version: cleanText(data.version, 20),
     enabled: data.enabled !== false,
@@ -133,13 +168,32 @@ function bars(hours) {
 
 // Cursor targets, top to bottom: each app row, then the slider, then the
 // footer buttons. Kept here so the keyboard model is testable.
-function cursorTargets(appCount) {
+// What the keyboard cursor walks through on each tab.
+var KEEP_KEYS = ["audio", "microphone", "camera", "screenShare", "downloads", "clipboard"]
+
+function cursorTargets(appCount, tab) {
   var list = []
-  for (var i = 0; i < appCount; i++) list.push({ kind: "app", index: i })
-  list.push({ kind: "slider", index: 0 })
+  if (tab === "settings") {
+    list.push({ kind: "smart", index: 0 })
+    list.push({ kind: "slider", index: 0 })
+    for (var k = 0; k < KEEP_KEYS.length; k++) list.push({ kind: "keep", index: k, key: KEEP_KEYS[k] })
+    list.push({ kind: "forget", index: 0 })
+    return list
+  }
+  if (tab === "insights") return list
   list.push({ kind: "pause", index: 0 })
   list.push({ kind: "wake", index: 0 })
+  for (var i = 0; i < appCount; i++) list.push({ kind: "app", index: i })
   return list
+}
+
+// The panel's tabs, in order.
+var TABS = ["apps", "insights", "settings"]
+
+function nextTab(tab, delta) {
+  var i = TABS.indexOf(tab)
+  if (i < 0) i = 0
+  return TABS[(i + delta + TABS.length) % TABS.length]
 }
 
 function moveCursor(current, delta, count) {
