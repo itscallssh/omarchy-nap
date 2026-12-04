@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1
+
+- An app kept awake because a keep-awake window shares its unit (an image viewer opened from a file manager) now says so: `awake: never (omaview in this app)` in `nap status`, and "Kept awake for omaview inside it" in the panel.
+
 ## 1.5.0
 
 ### Away mode

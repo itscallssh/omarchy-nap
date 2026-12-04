@@ -17,6 +17,7 @@
   "apps.empty": "هنوز پنجره‌ای باز نیست.",
   "row.napping": "در خواب، %1",
   "row.onScreen": "روی صفحه",
+  "reason.neverBy": "بیدار به‌خاطر %1 که داخلشه",
   "reason.never": "همیشه بیدار",
   "reason.audio": "در حال پخش صدا",
   "reason.microphone": "در حال استفاده از میکروفون",

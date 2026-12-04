@@ -38,7 +38,7 @@ import away  # noqa: E402
 import energy  # noqa: E402
 import terminals  # noqa: E402
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
@@ -1727,6 +1727,18 @@ class Napd:
     def is_terminal(self, app):
         return self.matches(app, self.cfg["terminals"])
 
+    def never_by(self, app):
+        """The window class that put an app on keep-awake when it isn't the
+        app's own: a viewer opened from a file manager shares its unit, so
+        the whole unit stays awake for it. Empty when the app itself matches."""
+        never = self.cfg["neverNap"]
+        if class_matches(app.name, never):
+            return ""
+        for c in app.classes:
+            if c.lower() != app.name.lower() and class_matches(c, never):
+                return c[:40]
+        return ""
+
     def is_messenger(self, app):
         return bool(self.cfg["messengerTier"]) and self.matches(app, self.cfg["messengers"])
 
@@ -2496,6 +2508,7 @@ class Napd:
                 "savedSeconds": int(app.saved_s),
                 "backgroundCpu": round((app.bg_rate or 0.0) * 100.0),
                 "never": class_matches(app.name, never) or any(class_matches(c, never) for c in app.classes),
+                "neverBy": self.never_by(app),
                 "waitSeconds": int(round(app_wait)),
                 "factors": list(app.factors)[:6] if status in ("waiting", "napping") else [],
                 "tier": app.tier if app.napping else ("doze" if self.is_messenger(app) else ""),

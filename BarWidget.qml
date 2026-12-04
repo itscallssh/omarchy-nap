@@ -114,7 +114,7 @@ Panel {
       let why = factorText(app)
       return why ? fill(strings.t("row.because"), [line, why]) : line
     }
-    if (app.never) return strings.t("reason.never")
+    if (app.never) return app.neverBy ? fill(strings.t("reason.neverBy"), [app.neverBy]) : strings.t("reason.never")
     if (app.status === "visible") return strings.t("row.onScreen")
     var why = strings.t("reason." + (app.reason || "held"))
     return app.holder ? fill(strings.t("row.holder"), [why, app.holder]) : why

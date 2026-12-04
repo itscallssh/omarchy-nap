@@ -90,6 +90,7 @@ function parseState(raw) {
       tier: a.tier === "doze" ? "doze" : "",
       terminal: a.terminal === true,
       holder: cleanText(a.holder, 40),
+      neverBy: cleanText(a.neverBy, 40),
       awayNap: a.awayNap === true,
       reclaimed: clampInt(a.reclaimed, 0, 1e13, 0),
       workspaceLabels: labels

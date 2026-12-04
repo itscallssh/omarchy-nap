@@ -17,6 +17,7 @@
   "apps.empty": "No app windows yet.",
   "row.napping": "Napping · %1",
   "row.onScreen": "On screen",
+  "reason.neverBy": "Kept awake for %1 inside it",
   "reason.never": "Kept awake",
   "reason.audio": "Playing audio",
   "reason.microphone": "Using the microphone",

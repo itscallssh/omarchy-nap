@@ -200,6 +200,8 @@ def status(as_json):
             what = "naps in %s" % fmt_duration(max(0, app.get("napAt", now) - now))
         elif app["status"] == "held":
             what = "awake: %s" % plain(app.get("reason"), 40)
+            if app.get("reason") == "never" and app.get("neverBy"):
+                what += " (%s in this app)" % plain(app.get("neverBy"), 40)
         else:
             what = "on screen"
         if app["status"] == "napping" and app.get("tier") == "doze":

@@ -160,3 +160,13 @@ class CliGo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NeverBy(unittest.TestCase):
+    def test_shared_unit_names_the_class_that_keeps_it_awake(self):
+        from types import SimpleNamespace as NS
+        d = NS(cfg={"neverNap": ["omaview", "v2rayN"]})
+        never_by = napd.Napd.never_by
+        self.assertEqual(never_by(d, NS(name="folio", classes=["folio", "omaview"])), "omaview")
+        self.assertEqual(never_by(d, NS(name="omaview", classes=["omaview"])), "")
+        self.assertEqual(never_by(d, NS(name="folio", classes=["folio"])), "")
