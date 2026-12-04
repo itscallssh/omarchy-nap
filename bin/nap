@@ -7,14 +7,17 @@
   nap go APP               jump to an app's window (it wakes on the way)
 
   APP is a name or window class (every window of it), NAME#2 (the second
-  one when several are open), NAME@3 or @3 (what is on workspace 3).
+  one when several are open), NAME@3 or @3 (what is on workspace 3),
+  @qconsole or @console (the Quake console), @scratchpad.
   nap status lists each one with its number.
   nap never CLASS          never nap this window class
   nap allow CLASS          let this window class nap again
   nap pause [MINUTES]      stop napping for a while (default 60)
   nap resume               end a pause
   nap on | off             turn Nap on or off
-  nap set KEY VALUE        napAfterMinutes, smart, keepAwake.audio, keepAwake.downloads, ...
+  nap set KEY VALUE        napAfterMinutes, smart, keepAwake.audio, keepAwake.downloads,
+                           away, awayAfterSeconds, awayIdleSeconds, smartTerminals,
+                           messengerTier, reclaim (off|pressure|always), ...
   nap forget [CLASS|all]   forget what smart mode learned about an app
   nap setup                install and start the background service
   nap uninstall            stop and remove the background service
@@ -90,18 +93,58 @@ def go(target):
     if not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", addr):
         print("nap: got a bad window address from the service", file=sys.stderr)
         return 1
-    # Omarchy's own way: the Lua dispatcher, then the classic one.
-    lua = 'hl.dsp.focus({ window = "address:%s" })' % addr
-    for cmd in (["hyprctl", "dispatch", lua], ["hyprctl", "dispatch", "focuswindow", "address:" + addr]):
+    special = str(reply.get("special") or "")
+    if special and not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", special):
+        special = ""
+    if not focus(addr):
+        print("nap: Hyprland didn't focus %s" % reply.get("app", target), file=sys.stderr)
+        return 1
+    # A window on a hidden special workspace (the Quake console, the
+    # scratchpad): focusing it may not open the workspace, so open it the way
+    # Omarchy's Super+` and Super+S do, then focus again.
+    if special and not special_shown(special):
+        toggle_special(special)
+        focus(addr)
+    return 0
+
+
+def dispatch(cmds):
+    """Runs the first dispatcher Hyprland accepts: Omarchy's Lua one, then
+    the classic one."""
+    for cmd in cmds:
         try:
             out = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             continue
         said = (out.stdout + out.stderr).lower()
         if out.returncode == 0 and not any(w in said for w in ("error", "invalid", "unknown", "not found")):
-            return 0
-    print("nap: Hyprland didn't focus %s" % reply.get("app", target), file=sys.stderr)
-    return 1
+            return True
+    return False
+
+
+def focus(addr):
+    lua = 'hl.dsp.focus({ window = "address:%s" })' % addr
+    return dispatch([["hyprctl", "dispatch", lua], ["hyprctl", "dispatch", "focuswindow", "address:" + addr]])
+
+
+def toggle_special(name):
+    lua = 'hl.dsp.workspace.toggle_special("%s")' % name
+    return dispatch([["hyprctl", "dispatch", lua], ["hyprctl", "dispatch", "togglespecialworkspace", name]])
+
+
+def special_shown(name, monitors=None):
+    """True when special:NAME is open on some monitor."""
+    if monitors is None:
+        try:
+            out = subprocess.run(["hyprctl", "-j", "monitors"], capture_output=True, text=True, timeout=5)
+            monitors = json.loads(out.stdout or "[]")
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return False
+    for mon in monitors if isinstance(monitors, list) else []:
+        sw = mon.get("specialWorkspace") if isinstance(mon, dict) else None
+        if isinstance(sw, dict) and sw.get("name") == "special:" + name:
+            return True
+    return False
 
 
 def plain(text, limit):
@@ -144,6 +187,11 @@ def status(as_json):
         mode = "paused"
     print("Nap is %s. Apps nap after %g min off screen. CPU saved today: %s." % (
         mode, state["napAfterMinutes"], fmt_duration(state["todaySaved"])))
+    away = state.get("away") or {}
+    if away.get("active"):
+        print("You're away (%s): apps nap after %ss." % (AWAY_WHY.get(away.get("why"), "away"), away.get("afterSeconds", 60)))
+    if away.get("savedToday"):
+        print("Saved while you were away today: %s." % fmt_duration(away["savedToday"]))
     now = time.time()
     for app in state["apps"]:
         if app["status"] == "napping":
@@ -154,12 +202,17 @@ def status(as_json):
             what = "awake: %s" % plain(app.get("reason"), 40)
         else:
             what = "on screen"
+        if app["status"] == "napping" and app.get("tier") == "doze":
+            what = what.replace("napping", "dozing", 1)
+        if app["status"] == "held" and app.get("holder"):
+            what += " (%s)" % plain(app["holder"], 16)
         label = plain(app.get("name"), 22)
         if app.get("instances", 1) > 1:
             label += "#%d" % app.get("instance", 1)
         where = ""
         if app.get("workspaces"):
-            where = "@" + ",".join(plain(w, 4) for w in app["workspaces"][:4])
+            labels = app.get("workspaceLabels") or app["workspaces"]
+            where = "@" + ",".join(plain(w, 10) for w in labels[:4])
         title = plain(app.get("title"), 40)
         print("  %-22s %-8s %-24s %s" % (label[:22], where[:8], what, title[:40]))
     return 0
@@ -203,6 +256,8 @@ def setup():
             print("Nap is on. Apps you haven't looked at for %g min will nap." % minutes)
     return code
 
+
+AWAY_WHY = {"locked": "screen locked", "screensaver": "screensaver", "displayOff": "display off", "idle": "idle"}
 
 RECOVERY_WHY = {
     "pending": "frozen by Nap, thaw not confirmed yet (retried)",
@@ -309,11 +364,88 @@ def doctor(quiet=False):
         print_recovery(report)
         print("nap: see nap recover; nothing above is dropped without proof it's settled")
     if not quiet:
+        for line in doctor_features():
+            print(line)
         for p in problems:
             print("nap: " + p)
         if not problems:
             print("Everything Nap needs is here.")
     return problems
+
+
+def doctor_features():
+    """What each 1.5 feature can use on this machine. Never a problem:
+    each one falls back on its own."""
+    sys.path.insert(0, HERE)
+    out = []
+    try:
+        import away
+        import energy
+    except ImportError as exc:
+        return ["nap: can't load Nap's modules: %s" % exc]
+    # Idle: ext-idle-notify-v1, probed the way napd uses it.
+    watcher = away.IdleWatcher(3600, lambda _idle: None)
+    import threading
+    t = threading.Thread(target=watcher.run, daemon=True)
+    t.start()
+    deadline = time.time() + 3
+    while time.time() < deadline and watcher.status == "starting":
+        time.sleep(0.05)
+    watcher.close()
+    status = {"ok": "idle signal: ext-idle-notify-v1 (no hook or config needed)",
+              "unsupported": "idle signal: the compositor offers no ext-idle-notify-v1; away mode uses the lock, screensaver and display only",
+              "no-wayland": "idle signal: no Wayland socket found in this session; away mode uses the lock, screensaver and display only",
+              }.get(watcher.status, "idle signal: couldn't connect (%s); napd retries on its own" % watcher.status)
+    out.append("nap: " + status)
+    try:
+        mons = json.loads(subprocess.run(["hyprctl", "-j", "monitors"], capture_output=True, text=True,
+                                         timeout=5).stdout or "[]")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        mons = []
+    if any(isinstance(m, dict) and "solitaryBlockedBy" in m for m in mons):
+        out.append("nap: lock signal: Hyprland's session lock (solitaryBlockedBy)")
+    elif mons:
+        out.append("nap: lock signal: this Hyprland doesn't report the session lock; a running hyprlock counts")
+    base = "/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice" % (os.getuid(), os.getuid())
+    reclaim = False
+    try:
+        for dirpath, _dirs, files in os.walk(base):
+            if "memory.reclaim" in files:
+                reclaim = True
+                break
+    except OSError:
+        pass
+    out.append("nap: memory: " + ("memory.reclaim is available" if reclaim
+               else "memory.reclaim isn't available (Linux 5.19+ with the memory controller); naps keep their memory"))
+    zones = energy.rapl_zones()
+    discharging, watts = energy.battery_watts()
+    if zones:
+        out.append("nap: energy: measured from the CPU package's RAPL counter")
+    elif watts is not None or energy.has_battery():
+        out.append("nap: energy: measured from the battery's draw while on battery "
+                   "(RAPL is root-only or absent); a typical figure until then")
+    else:
+        out.append("nap: energy: a typical laptop figure (no RAPL or battery reading); shown as an estimate")
+    try:
+        cfg_path = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                                "omarchy", "nap", "config.json")
+        with open(cfg_path) as fh:
+            cfg = json.load(fh)
+        never = cfg.get("neverNap") or []
+        terms = [x for x in never if isinstance(x, str) and x in TERMINAL_HINTS]
+        if terms and cfg.get("smartTerminals", True):
+            out.append("nap: note: %s %s on your keep-awake list, so the smart terminal rule doesn't apply to %s. "
+                       "nap allow CLASS hands one to it." % (", ".join(terms[:4]) + ("..." if len(terms) > 4 else ""),
+                                                             "is" if len(terms) == 1 else "are",
+                                                             "it" if len(terms) == 1 else "them"))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return out
+
+
+TERMINAL_HINTS = {"Alacritty", "kitty", "com.mitchellh.ghostty", "foot", "footclient", "org.wezfurlong.wezterm",
+                  "xterm", "konsole", "org.gnome.Ptyxis", "code", "code-oss", "Code", "cursor", "Cursor",
+                  "dev.zed.Zed", "zed", "jetbrains-*", "nvim", "neovide"}
 
 
 def _cg_read(cg, name):

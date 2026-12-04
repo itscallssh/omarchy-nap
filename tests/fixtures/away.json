@@ -1,0 +1,312 @@
+{
+  "version": "1.5.0",
+  "running": true,
+  "enabled": true,
+  "pausedUntil": 0,
+  "napAfterMinutes": 5,
+  "keepAwake": {
+    "audio": true,
+    "camera": true,
+    "microphone": true,
+    "screenShare": true,
+    "downloads": true,
+    "clipboard": true
+  },
+  "breatheEvery": 2.5,
+  "breatheMs": 250,
+  "napping": 3,
+  "todaySaved": 2875,
+  "todayNaps": 14,
+  "totalSaved": 19260,
+  "hours": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    40,
+    120,
+    300,
+    260,
+    180,
+    90,
+    210,
+    380,
+    420,
+    310,
+    150,
+    60,
+    0,
+    0,
+    140,
+    215
+  ],
+  "backgroundCpu": 12,
+  "apps": [
+    {
+      "id": "app-Hyprland-telegram-1a.scope",
+      "name": "Telegram",
+      "klass": "org.telegram.desktop",
+      "windows": 1,
+      "workspaces": [
+        "4"
+      ],
+      "workspaceLabels": [
+        "4"
+      ],
+      "status": "napping",
+      "reason": "",
+      "napAt": 0,
+      "nappedSince": 540,
+      "savedSeconds": 41,
+      "backgroundCpu": 3,
+      "never": false,
+      "waitSeconds": 300,
+      "factors": [],
+      "tier": "doze",
+      "instance": 1,
+      "instances": 1,
+      "title": ""
+    },
+    {
+      "id": "app-Hyprland-chromium-2b.scope",
+      "name": "web.whatsapp.com",
+      "klass": "chrome-web.whatsapp.com__-Default",
+      "windows": 1,
+      "workspaces": [
+        "5"
+      ],
+      "workspaceLabels": [
+        "5"
+      ],
+      "status": "napping",
+      "reason": "",
+      "napAt": 0,
+      "nappedSince": 1900,
+      "savedSeconds": 160,
+      "backgroundCpu": 6,
+      "never": false,
+      "waitSeconds": 300,
+      "factors": [],
+      "tier": "doze",
+      "awayNap": true,
+      "instance": 1,
+      "instances": 1,
+      "title": "WhatsApp"
+    },
+    {
+      "id": "app-Hyprland-obsidian-3c.scope",
+      "name": "obsidian",
+      "klass": "obsidian",
+      "windows": 1,
+      "workspaces": [
+        "3"
+      ],
+      "workspaceLabels": [
+        "3"
+      ],
+      "status": "napping",
+      "reason": "",
+      "napAt": 0,
+      "nappedSince": 2400,
+      "savedSeconds": 300,
+      "backgroundCpu": 9,
+      "never": false,
+      "waitSeconds": 60,
+      "factors": [
+        "away"
+      ],
+      "awayNap": true,
+      "reclaimed": 104857600,
+      "instance": 1,
+      "instances": 1,
+      "title": "Daily note"
+    },
+    {
+      "id": "app-Hyprland-kitty-4d.scope",
+      "name": "kitty",
+      "klass": "kitty",
+      "windows": 1,
+      "workspaces": [
+        "2"
+      ],
+      "workspaceLabels": [
+        "2"
+      ],
+      "status": "waiting",
+      "reason": "",
+      "napAt": 140,
+      "nappedSince": 0,
+      "savedSeconds": 0,
+      "backgroundCpu": 0,
+      "never": false,
+      "waitSeconds": 300,
+      "factors": [],
+      "terminal": true,
+      "instance": 1,
+      "instances": 2,
+      "title": "~/src"
+    },
+    {
+      "id": "app-Hyprland-kitty-5e.scope",
+      "name": "kitty",
+      "klass": "org.omarchy.agent",
+      "windows": 1,
+      "workspaces": [
+        "special:qconsole"
+      ],
+      "workspaceLabels": [
+        "Console"
+      ],
+      "status": "held",
+      "reason": "agent",
+      "holder": "claude",
+      "napAt": 0,
+      "nappedSince": 0,
+      "savedSeconds": 0,
+      "backgroundCpu": 2,
+      "never": false,
+      "waitSeconds": 300,
+      "factors": [],
+      "terminal": true,
+      "instance": 2,
+      "instances": 2,
+      "title": "Claude Code"
+    },
+    {
+      "id": "app-Hyprland-code-6f.scope",
+      "name": "Code",
+      "klass": "Code",
+      "windows": 1,
+      "workspaces": [
+        "6"
+      ],
+      "workspaceLabels": [
+        "6"
+      ],
+      "status": "held",
+      "reason": "build",
+      "holder": "cargo",
+      "napAt": 0,
+      "nappedSince": 0,
+      "savedSeconds": 0,
+      "backgroundCpu": 71,
+      "never": false,
+      "waitSeconds": 300,
+      "factors": [],
+      "terminal": true,
+      "instance": 1,
+      "instances": 1,
+      "title": "main.rs"
+    },
+    {
+      "id": "app-Hyprland-firefox-7a.scope",
+      "name": "firefox",
+      "klass": "firefox",
+      "windows": 1,
+      "workspaces": [
+        "1"
+      ],
+      "workspaceLabels": [
+        "1"
+      ],
+      "status": "visible",
+      "reason": "",
+      "napAt": 0,
+      "nappedSince": 0,
+      "savedSeconds": 0,
+      "backgroundCpu": 0,
+      "never": false,
+      "waitSeconds": 300,
+      "factors": [],
+      "instance": 1,
+      "instances": 1,
+      "title": ""
+    }
+  ],
+  "smart": true,
+  "focus": false,
+  "power": {
+    "onBattery": true,
+    "percent": 64
+  },
+  "habits": [
+    {
+      "klass": "discord",
+      "name": "discord",
+      "returns": 14,
+      "typicalGap": 250,
+      "learnedWait": 520,
+      "naps": 9,
+      "factors": [
+        "habit.longer"
+      ]
+    },
+    {
+      "klass": "signal",
+      "name": "Signal",
+      "returns": 9,
+      "typicalGap": 340,
+      "learnedWait": 480,
+      "naps": 4,
+      "factors": [
+        "habit.longer"
+      ]
+    },
+    {
+      "klass": "obsidian",
+      "name": "obsidian",
+      "returns": 6,
+      "typicalGap": 5400,
+      "learnedWait": 150,
+      "naps": 7,
+      "factors": [
+        "habit.sooner"
+      ]
+    },
+    {
+      "klass": "chromium",
+      "name": "chromium",
+      "returns": 11,
+      "typicalGap": 40,
+      "learnedWait": 300,
+      "naps": 12,
+      "factors": []
+    }
+  ],
+  "dozing": 2,
+  "smartTerminals": true,
+  "messengerTier": true,
+  "away": {
+    "enabled": true,
+    "active": false,
+    "why": "",
+    "since": 0,
+    "afterSeconds": 60,
+    "idleSeconds": 120,
+    "idleSignal": "ok",
+    "savedToday": 1260,
+    "savedTotal": 20400,
+    "napsToday": 4
+  },
+  "memory": {
+    "reclaim": "pressure",
+    "supported": true,
+    "freedToday": 367001600,
+    "freedTotal": 2147483648,
+    "freedNow": 104857600,
+    "napping": 1288490188
+  },
+  "energy": {
+    "source": "battery",
+    "wattsPerCore": 2.7,
+    "todayWh": 1.9,
+    "totalWh": 31.0,
+    "batteryDrawW": 8.4,
+    "batteryMinutesToday": 13.6,
+    "estimate": true
+  }
+}

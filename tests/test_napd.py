@@ -256,11 +256,26 @@ class FreezerIntegration(unittest.TestCase):
         self.assertGreater(used, 0.0)
 
     def test_never_list_and_visible_app_never_freeze(self):
+        # A terminal spinning a core is busy under the smart terminal rule.
         r = self.ctl({"cmd": "nap", "arg": "Alacritty"})
         self.assertTrue(r["ok"])
         time.sleep(1.0)
         self.assertFalse(self.frozen("term"))
-        self.assertEqual(self.app("term").reason, "never")
+        self.assertEqual(self.app("term").reason, "busy")
+        # With the rule off, terminals are held as before 1.5.
+        self.assertTrue(self.ctl({"cmd": "set", "key": "smartTerminals", "value": False})["ok"])
+        self.ctl({"cmd": "nap", "arg": "Alacritty"})
+        time.sleep(1.0)
+        self.assertFalse(self.frozen("term"))
+        self.assertEqual(self.app("term").reason, "terminal")
+        # And the keep-awake list still wins over everything.
+        self.assertTrue(self.ctl({"cmd": "never", "arg": "Spinner"})["ok"])
+        self.ctl({"cmd": "nap", "arg": "Spinner"})
+        time.sleep(1.0)
+        self.assertFalse(self.frozen("spin"))
+        self.assertEqual(self.app("spin").reason, "never")
+        self.ctl({"cmd": "allow", "arg": "Spinner"})
+        self.ctl({"cmd": "set", "key": "smartTerminals", "value": True})
         self.hypr.set_workspace(3)
         self.wait(lambda: self.app("player").visible, "player on screen")
         r = self.ctl({"cmd": "nap", "arg": "Player"})

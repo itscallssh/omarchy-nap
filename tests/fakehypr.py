@@ -12,7 +12,9 @@ class FakeHyprland:
         os.makedirs(directory, exist_ok=True)
         self.clients = []
         self.monitors = [{"id": 0, "name": "eDP-1", "activeWorkspace": {"id": 1, "name": "1"},
-                          "specialWorkspace": {"id": 0, "name": ""}, "disabled": False}]
+                          "specialWorkspace": {"id": 0, "name": ""}, "disabled": False,
+                          "dpmsStatus": True, "solitaryBlockedBy": ["WINDOWS"]}]
+        self.layers = {}
         self.options = {"misc:enable_anr_dialog": {"int": 1}, "misc:anr_missed_pings": {"int": 3}}
         self.active = {}
         self.requests = []
@@ -60,6 +62,8 @@ class FakeHyprland:
                     out = self.monitors
                 elif data == "j/activewindow":
                     out = self.active
+                elif data == "j/layers":
+                    out = self.layers
                 elif data.startswith("j/getoption "):
                     out = self.options.get(data.split(" ", 1)[1], {})
                 else:
@@ -87,6 +91,11 @@ class FakeHyprland:
         with self._lock:
             self.monitors[0]["activeWorkspace"] = {"id": ws, "name": str(ws)}
         self.emit("workspace>>%d" % ws)
+
+    def lock(self, on=True):
+        with self._lock:
+            blockers = [b for b in self.monitors[0]["solitaryBlockedBy"] if b != "LOCK"]
+            self.monitors[0]["solitaryBlockedBy"] = blockers + (["LOCK"] if on else [])
 
     def close(self):
         self._stop = True

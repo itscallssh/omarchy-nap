@@ -23,12 +23,18 @@ var STATUSES = { napping: true, waiting: true, held: true, visible: true }
 var REASONS = {
   never: true, audio: true, microphone: true, camera: true, screenShare: true,
   downloads: true, clipboard: true, serving: true, woken: true, protected: true, empty: true,
-  error: true, paused: true, off: true
+  error: true, paused: true, off: true,
+  // Terminals and editors (bin/terminals.py)
+  terminal: true, agent: true, job: true, build: true, busy: true, shared: true
 }
+
+var AWAY_WHY = { locked: true, screensaver: true, displayOff: true, idle: true }
+var ENERGY_SOURCES = { rapl: true, battery: true, typical: true }
+var RECLAIM_MODES = { off: true, pressure: true, always: true }
 
 var FACTORS = {
   "habit.longer": true, "habit.sooner": true, restless: true, heavy: true,
-  battery: true, lowBattery: true, focus: true
+  battery: true, lowBattery: true, focus: true, away: true
 }
 
 function cleanFactors(list) {
@@ -59,6 +65,10 @@ function parseState(raw) {
     if (Array.isArray(a.workspaces)) {
       for (var w = 0; w < a.workspaces.length && w < 12; w++) workspaces.push(cleanText(a.workspaces[w], 40))
     }
+    var labels = []
+    if (Array.isArray(a.workspaceLabels)) {
+      for (var wl = 0; wl < a.workspaceLabels.length && wl < 12; wl++) labels.push(cleanText(a.workspaceLabels[wl], 40))
+    }
     apps.push({
       id: cleanText(a.id, 200),
       name: cleanText(a.name, 120) || "?",
@@ -76,7 +86,13 @@ function parseState(raw) {
       factors: cleanFactors(a.factors),
       instance: clampInt(a.instance, 1, 999, 1),
       instances: clampInt(a.instances, 1, 999, 1),
-      title: cleanText(a.title, 80)
+      title: cleanText(a.title, 80),
+      tier: a.tier === "doze" ? "doze" : "",
+      terminal: a.terminal === true,
+      holder: cleanText(a.holder, 40),
+      awayNap: a.awayNap === true,
+      reclaimed: clampInt(a.reclaimed, 0, 1e13, 0),
+      workspaceLabels: labels
     })
   }
   var keep = data.keepAwake && typeof data.keepAwake === "object" ? data.keepAwake : {}
@@ -119,8 +135,70 @@ function parseState(raw) {
     totalSaved: clampInt(data.totalSaved, 0, 1e12, 0),
     backgroundCpu: clampInt(data.backgroundCpu, 0, 64000, 0),
     hours: hours,
-    apps: apps
+    apps: apps,
+    away: parseAway(data.away),
+    smartTerminals: data.smartTerminals !== false,
+    messengerTier: data.messengerTier !== false,
+    dozing: clampInt(data.dozing, 0, 999, 0),
+    memory: parseMemory(data.memory),
+    energy: parseEnergy(data.energy)
   }
+}
+
+function parseAway(raw) {
+  var a = raw && typeof raw === "object" ? raw : {}
+  return {
+    enabled: a.enabled !== false,
+    active: a.active === true,
+    why: AWAY_WHY[a.why] ? a.why : "",
+    since: clampInt(a.since, 0, 4102444800, 0),
+    afterSeconds: clampInt(a.afterSeconds, 10, 3600, 60),
+    idleSeconds: clampInt(a.idleSeconds, 30, 3600, 120),
+    savedToday: clampInt(a.savedToday, 0, 1e9, 0),
+    savedTotal: clampInt(a.savedTotal, 0, 1e12, 0),
+    napsToday: clampInt(a.napsToday, 0, 1e9, 0)
+  }
+}
+
+function parseMemory(raw) {
+  var m = raw && typeof raw === "object" ? raw : {}
+  return {
+    reclaim: RECLAIM_MODES[m.reclaim] ? m.reclaim : "pressure",
+    supported: m.supported === true ? true : (m.supported === false ? false : null),
+    freedToday: clampInt(m.freedToday, 0, 1e15, 0),
+    freedTotal: clampInt(m.freedTotal, 0, 1e15, 0),
+    freedNow: clampInt(m.freedNow, 0, 1e15, 0),
+    napping: clampInt(m.napping, 0, 1e15, 0)
+  }
+}
+
+function parseEnergy(raw) {
+  var e = raw && typeof raw === "object" ? raw : {}
+  var num = function(v, hi) { var n = Number(v); return isFinite(n) && n >= 0 ? Math.min(n, hi) : 0 }
+  return {
+    source: ENERGY_SOURCES[e.source] ? e.source : "typical",
+    wattsPerCore: num(e.wattsPerCore, 100),
+    todayWh: num(e.todayWh, 1e6),
+    totalWh: num(e.totalWh, 1e9),
+    batteryDrawW: num(e.batteryDrawW, 500),
+    batteryMinutesToday: num(e.batteryMinutesToday, 1e5)
+  }
+}
+
+// 1.2 GB, 340 MB, 12 KB: binary multiples, one decimal under ten.
+function bytesText(bytes, formatNumber, units) {
+  var f = formatNumber || function(n) { return String(n) }
+  var u = units || { b: "%1 B", kb: "%1 KB", mb: "%1 MB", gb: "%1 GB" }
+  var n = Math.max(0, Number(bytes) || 0)
+  var steps = [["gb", 1073741824], ["mb", 1048576], ["kb", 1024]]
+  for (var i = 0; i < steps.length; i++) {
+    if (n >= steps[i][1]) {
+      var v = n / steps[i][1]
+      var shown = v < 10 ? Math.round(v * 10) / 10 : Math.round(v)
+      return u[steps[i][0]].replace("%1", f(shown))
+    }
+  }
+  return u.b.replace("%1", f(Math.round(n)))
 }
 
 // "45s", "12m", "1h 05m": short, for rows and tiles. Numbers go through
@@ -152,6 +230,15 @@ function waitProgress(app, nowSec, napAfterMinutes) {
   return Math.max(0, Math.min(1, 1 - left / wait))
 }
 
+// Away waits the slider walks through, in seconds.
+var AWAY_STEPS = [15, 30, 45, 60, 90, 120, 180, 300, 600]
+
+function nudgeAway(current, delta) {
+  var i = 0
+  while (i < AWAY_STEPS.length - 1 && AWAY_STEPS[i] < current) i++
+  return AWAY_STEPS[Math.max(0, Math.min(AWAY_STEPS.length - 1, i + delta))]
+}
+
 // What the bar icon's tooltip and the hero caption lead with.
 function mode(state, nowSec) {
   if (!state || !state.running) return "stopped"
@@ -175,11 +262,16 @@ function bars(hours) {
 // What the keyboard cursor walks through on each tab.
 var KEEP_KEYS = ["audio", "microphone", "camera", "screenShare", "downloads", "clipboard", "serving"]
 
-function cursorTargets(appCount, tab) {
+function cursorTargets(appCount, tab, awayOn) {
   var list = []
   if (tab === "settings") {
     list.push({ kind: "smart", index: 0 })
     list.push({ kind: "slider", index: 0 })
+    list.push({ kind: "away", index: 0 })
+    if (awayOn !== false) list.push({ kind: "awaySlider", index: 0 })
+    list.push({ kind: "terminals", index: 0 })
+    list.push({ kind: "messengers", index: 0 })
+    list.push({ kind: "reclaim", index: 0 })
     for (var k = 0; k < KEEP_KEYS.length; k++) list.push({ kind: "keep", index: k, key: KEEP_KEYS[k] })
     list.push({ kind: "forget", index: 0 })
     return list

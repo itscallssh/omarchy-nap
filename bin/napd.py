@@ -34,8 +34,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import smart  # noqa: E402
+import away  # noqa: E402
+import energy  # noqa: E402
+import terminals  # noqa: E402
 
-VERSION = "1.4.10"
+VERSION = "1.5.0"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
@@ -44,13 +47,30 @@ STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "s
 STATS_PATH = os.path.join(STATE_HOME, "omarchy-nap", "stats.json")
 HABITS_PATH = os.path.join(STATE_HOME, "omarchy-nap", "habits.json")
 POWER_ROOT = os.environ.get("NAP_POWER_ROOT", "/sys/class/power_supply")
+POWERCAP_ROOT = os.environ.get("NAP_POWERCAP_ROOT", "/sys/class/powercap")
+MEMINFO_PATH = os.environ.get("NAP_MEMINFO", "/proc/meminfo")
+PSI_MEMORY_PATH = os.environ.get("NAP_PSI_MEMORY", "/proc/pressure/memory")
 RUNTIME_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(), "omarchy-nap")
 STATE_PATH = os.path.join(RUNTIME_DIR, "state.json")
 FROZEN_RECORD = os.path.join(RUNTIME_DIR, "frozen")
 CONTROL_PATH = os.path.join(RUNTIME_DIR, "control.sock")
 CGROUP_ROOT = os.environ.get("NAP_CGROUP_ROOT", "/sys/fs/cgroup")
 
+# The keep-awake list every version before 1.5 shipped. Terminals and
+# editors were on it; 1.5 moves them to the smart terminal rule instead.
+LEGACY_NEVER_NAP = [
+    "Alacritty", "kitty", "com.mitchellh.ghostty", "foot", "footclient",
+    "org.wezfurlong.wezterm", "xterm", "konsole", "org.gnome.Ptyxis",
+    "code", "code-oss", "Code", "cursor", "Cursor", "dev.zed.Zed", "zed",
+    "jetbrains-*", "nvim", "neovide",
+    "steam", "com.obsproject.Studio", "obs",
+    "org.kde.kdenlive", "blender", "virt-manager", "VirtualBox*",
+]
+LEGACY_TERMINALS = LEGACY_NEVER_NAP[:19]
+CONFIG_VERSION = 2
+
 DEFAULT_CONFIG = {
+    "configVersion": CONFIG_VERSION,
     "enabled": True,
     "napAfterMinutes": 5,
     # Learn each app's habits, and nap sooner on battery, for heavy apps and
@@ -69,17 +89,58 @@ DEFAULT_CONFIG = {
     },
     "downloadKBps": 150,
     # Window classes that never nap (shell-style wildcards, case-insensitive).
-    # Terminals and editors run builds, servers and agents in the same unit,
-    # so they stay awake unless the user removes them.
     "neverNap": [
-        "Alacritty", "kitty", "com.mitchellh.ghostty", "foot", "footclient",
-        "org.wezfurlong.wezterm", "xterm", "konsole", "org.gnome.Ptyxis",
-        "code", "code-oss", "Code", "cursor", "Cursor", "dev.zed.Zed", "zed",
-        "jetbrains-*", "nvim", "neovide",
         "steam", "com.obsproject.Studio", "obs",
         "org.kde.kdenlive", "blender", "virt-manager", "VirtualBox*",
     ],
+    # Away mode: while the screen is locked, covered by the screensaver or
+    # dark, every app naps after awayAfterSeconds; after awayIdleSeconds
+    # without input, apps that are off screen do. See bin/away.py.
+    "away": True,
+    "awayAfterSeconds": 60,
+    "awayIdleSeconds": 120,
+    # Terminals and editors nap only when nothing in them is working: no
+    # agent, build, foreground job, server, CPU or output. See bin/terminals.py.
+    "smartTerminals": True,
+    "terminals": [
+        "Alacritty", "kitty", "com.mitchellh.ghostty", "foot", "footclient",
+        "org.codeberg.dnkl.foot", "org.wezfurlong.wezterm", "wezterm", "xterm", "konsole",
+        "org.kde.konsole", "org.gnome.Ptyxis", "org.gnome.Console", "gnome-terminal-server",
+        "com.raggesilver.BlackBox", "Tilix", "com.gexperts.Tilix", "st", "st-256color",
+        "org.omarchy.*", "TUI.*",
+        "code", "code-oss", "Code", "codium", "VSCodium", "cursor", "Cursor", "dev.zed.Zed",
+        "zed", "jetbrains-*", "nvim", "neovide", "emacs", "Emacs",
+    ],
+    "terminalCpuPercent": 2,
+    "terminalQuietSeconds": 60,
+    # Messengers doze instead of sleeping: frozen, but thawed for a short
+    # breath every second, longer while they have work, so messages,
+    # notifications and call rings arrive on time.
+    "messengerTier": True,
+    "messengers": [
+        "org.telegram.desktop", "TelegramDesktop", "telegram-desktop", "discord", "vesktop",
+        "WebCord", "Slack", "signal", "Signal", "signal-desktop", "Element", "element-desktop",
+        "whatsapp*", "com.rtosta.zapzap", "ZapZap", "teams-for-linux", "Caprine", "ferdium",
+        "Beeper", "Session", "org.gnome.Fractal", "im.nheko.Nheko", "nheko", "im.dino.Dino",
+        "org.gajim.Gajim", "Zulip", "Mattermost", "Rocket.Chat", "Wire", "Threema", "Revolt",
+        "*web.whatsapp.com_*", "*app.slack.com_*", "*discord.com_*", "*web.telegram.org_*",
+        "*teams.microsoft.com_*", "*teams.live.com_*", "*chat.google.com_*",
+        "*messages.google.com_*", "*messenger.com_*", "*app.element.io_*",
+        "*web.signal.org_*", "*app.zulip.com_*", "*chat.zulip.org_*",
+    ],
+    "messengerBreatheEvery": 1.0,
+    "messengerBreatheMs": 200,
+    # Hand memory of long naps back to the system: "pressure" only when it
+    # runs short, "always", or "off". See Napd.reclaim().
+    "reclaim": "pressure",
+    "reclaimAfterMinutes": 30,
 }
+
+# Never frozen, whatever the user's lists say: the old screensaver window
+# (Omarchy 3's "alacritty --class Screensaver") and 1Password, which
+# omarchy-system-lock locks with "1password --lock" the moment the screen
+# locks: a frozen 1Password would miss it.
+PROTECTED_CLASSES = ["screensaver", "1password", "org.omarchy.screensaver"]
 
 # Cores of VPN and proxy apps (v2rayN, Nekoray, Hiddify, Clash Verge, ...).
 # Other apps' traffic flows through them, so an app holding one never naps,
@@ -112,10 +173,16 @@ def serving_pids():
     """Who is connected to whom over loopback TCP, such as a browser using a
     local proxy: {listener pid: {client pids}}. The caller drops clients from
     the listener's own app, so an app talking to itself doesn't count."""
+    return tcp_tables()[0]
+
+
+def tcp_tables():
+    """(serving, listening): serving_pids()'s map, and every pid with a
+    listening TCP socket, from one ss run."""
     try:
         out = subprocess.run(["ss", "-HtanpO"], capture_output=True, timeout=3.0, check=False)
     except (OSError, subprocess.SubprocessError):
-        return {}
+        return {}, set()
     listeners = {}
     conns = []
     for line in out.stdout.decode("utf-8", "replace").splitlines():
@@ -141,7 +208,10 @@ def serving_pids():
             continue
         for owner in owners:
             serving.setdefault(owner, set()).update(pids)
-    return serving
+    listening = set()
+    for pids in listeners.values():
+        listening |= pids
+    return serving, listening
 
 
 def holds_tun(pid):
@@ -167,6 +237,10 @@ PROTECTED_COMMS = {
     "walker", "elephant", "polkit-gnome-au", "hyprpolkitagent", "gnome-keyring-d",
     "ssh-agent", "gpg-agent", "uwsm", "uwsm-app", "wl-paste", "wl-copy", "fcitx5",
     "systemd", "dbus-daemon", "dbus-broker", "Xwayland",
+    # Omarchy 4's screensaver (/usr/lib/omarchy-screensaver/omarchy-screensaver,
+    # cut to 15 characters) and Omarchy 3's text effects; 1Password must
+    # answer omarchy-system-lock's "1password --lock".
+    "omarchy-screens", "tte", "1password",
 }
 
 UNIT_RE = re.compile(r"^app-.+\.(scope|service)$")
@@ -198,8 +272,24 @@ def clamp(value, low, high, fallback):
     return max(low, min(high, value))
 
 
+def json_safe(value, depth=0):
+    """A copy that json can always write back: no NaN or infinity, bounded
+    nesting. Keys Nap doesn't know are kept for the user, but only like this."""
+    if depth > 8:
+        return None
+    if isinstance(value, float):
+        return value if value == value and value not in (float("inf"), float("-inf")) else None
+    if isinstance(value, dict):
+        return {str(k)[:200]: json_safe(v, depth + 1) for k, v in list(value.items())[:200]}
+    if isinstance(value, list):
+        return [json_safe(v, depth + 1) for v in value[:500]]
+    if isinstance(value, str):
+        return value[:4000]
+    return value
+
+
 def sanitize_config(raw):
-    cfg = deep_merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {})
+    cfg = deep_merge(DEFAULT_CONFIG, json_safe(raw) if isinstance(raw, dict) else {})
     cfg["enabled"] = bool(cfg.get("enabled", True))
     cfg["smart"] = bool(cfg.get("smart", True))
     cfg["napAfterMinutes"] = clamp(cfg.get("napAfterMinutes"), 1, 240, 5)
@@ -207,11 +297,51 @@ def sanitize_config(raw):
     cfg["downloadKBps"] = clamp(cfg.get("downloadKBps"), 10, 100000, 150)
     keep = cfg.get("keepAwake") if isinstance(cfg.get("keepAwake"), dict) else {}
     cfg["keepAwake"] = {k: bool(keep.get(k, v)) for k, v in DEFAULT_CONFIG["keepAwake"].items()}
-    never = cfg.get("neverNap")
-    if not isinstance(never, list):
-        never = list(DEFAULT_CONFIG["neverNap"])
-    cfg["neverNap"] = [str(x)[:200] for x in never if isinstance(x, (str, int))][:500]
+    for key in ("neverNap", "terminals", "messengers"):
+        lst = cfg.get(key)
+        if not isinstance(lst, list):
+            lst = list(DEFAULT_CONFIG[key])
+        cfg[key] = [str(x)[:200] for x in lst if isinstance(x, (str, int)) and not isinstance(x, bool)][:500]
+    for key in ("away", "smartTerminals", "messengerTier"):
+        cfg[key] = bool(cfg.get(key, DEFAULT_CONFIG[key]))
+    cfg["awayAfterSeconds"] = int(clamp(cfg.get("awayAfterSeconds"), 10, 3600, 60))
+    cfg["awayIdleSeconds"] = int(clamp(cfg.get("awayIdleSeconds"), 30, 3600, 120))
+    cfg["terminalCpuPercent"] = clamp(cfg.get("terminalCpuPercent"), 0.5, 100, 2)
+    cfg["terminalQuietSeconds"] = int(clamp(cfg.get("terminalQuietSeconds"), 10, 3600, 60))
+    cfg["messengerBreatheEvery"] = clamp(cfg.get("messengerBreatheEvery"), 0.5, 3.0, 1.0)
+    cfg["messengerBreatheMs"] = int(clamp(cfg.get("messengerBreatheMs"), 50, 1000, 200))
+    if cfg.get("reclaim") not in ("off", "pressure", "always"):
+        cfg["reclaim"] = "pressure"
+    cfg["reclaimAfterMinutes"] = int(clamp(cfg.get("reclaimAfterMinutes"), 5, 1440, 30))
+    try:
+        cfg["configVersion"] = int(cfg.get("configVersion") or CONFIG_VERSION)
+    except (TypeError, ValueError):
+        cfg["configVersion"] = CONFIG_VERSION
     return cfg
+
+
+def migrate_config(raw):
+    """Moves a config from before 1.5 to the smart terminal rule, once.
+    Its terminals and editors came from the old default keep-awake list,
+    so they leave it only when that whole list is still there (the user
+    may have added to it, and those additions stay). A list the user cut
+    down is theirs and is left exactly as it is. Returns (config, changed)."""
+    if not isinstance(raw, dict):
+        return raw, False
+    try:
+        version = int(raw.get("configVersion") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    if version >= CONFIG_VERSION:
+        return raw, False
+    out = dict(raw)
+    never = raw.get("neverNap")
+    if isinstance(never, list) and all(isinstance(x, str) for x in never):
+        if set(LEGACY_NEVER_NAP) <= set(never):
+            drop = set(LEGACY_TERMINALS)
+            out["neverNap"] = [x for x in never if x not in drop]
+    out["configVersion"] = CONFIG_VERSION
+    return out, True
 
 
 def read_json(path, fallback):
@@ -233,6 +363,20 @@ def write_json_atomic(path, data, mode=0o600):
 
 def load_config():
     raw = read_json(CONFIG_PATH, None)
+    if isinstance(raw, dict):
+        migrated, changed = migrate_config(raw)
+        if changed:
+            try:
+                backup = CONFIG_PATH + ".pre-1.5"
+                if not os.path.exists(backup):
+                    with open(backup, "w", encoding="utf-8") as fh:
+                        json.dump(raw, fh, indent=2)
+                        fh.write("\n")
+                save_config(sanitize_config(migrated))
+                log("config moved to 1.5: terminals and editors now nap only when idle")
+            except OSError as exc:
+                log("cannot save the migrated config:", exc)
+            raw = migrated
     if raw is None:
         cfg = sanitize_config({})
         if not os.path.exists(CONFIG_PATH):
@@ -474,6 +618,55 @@ class Cgroups:
         finally:
             os.close(dfd)
 
+    UNSUPPORTED = "unsupported"
+
+    def reclaim_bound(self, cg, ident, nbytes):
+        """Asks the kernel to reclaim up to `nbytes` from exactly the instance
+        `ident` names (memory.reclaim, Linux 5.19+), through the bound handle.
+        Returns the bytes memory.current fell by, 0 when nothing could be
+        confirmed, or UNSUPPORTED when the cgroup has no memory.reclaim."""
+        dfd, _outcome = self.open_bound(cg, ident)
+        if dfd is None:
+            return 0
+        try:
+            def current():
+                try:
+                    return int(self._read_at(dfd, "memory.current"))
+                except (OSError, ValueError):
+                    return None
+            before = current()
+            if before is None:
+                return self.UNSUPPORTED
+            try:
+                self._write_at(dfd, "memory.reclaim", "%d" % max(4096, int(nbytes)))
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.EACCES, errno.EPERM, errno.EINVAL):
+                    return self.UNSUPPORTED
+                # EAGAIN: the kernel reclaimed less than asked. That is fine;
+                # what it did reclaim shows in memory.current.
+                if exc.errno != errno.EAGAIN:
+                    log("cannot reclaim from %s: %s" % (cg, exc))
+                    return 0
+            after = current()
+            if after is None:
+                return 0
+            return max(0, before - after)
+        finally:
+            os.close(dfd)
+
+    def memory_stat(self, cg):
+        """{key: bytes} from memory.stat (anon, file, ...), {} when absent."""
+        out = {}
+        try:
+            with open(self.fs(cg, "memory.stat")) as fh:
+                for line in fh:
+                    k, _, v = line.partition(" ")
+                    if v.strip().isdigit():
+                        out[k] = int(v)
+        except OSError:
+            pass
+        return out
+
     def thaw_legacy(self, cg, since=None, force=False):
         """Recovery for a record line from before 1.4.1, which names only a
         path. Nothing in such a line (nor the record's mtime, which covers
@@ -634,33 +827,89 @@ class Hyprland:
 
 def visible_workspaces(monitors):
     visible = set()
-    for mon in monitors or []:
-        if mon.get("disabled"):
+    for mon in monitors if isinstance(monitors, list) else []:
+        if not isinstance(mon, dict) or mon.get("disabled"):
             continue
         for key in ("activeWorkspace", "specialWorkspace"):
-            ws = mon.get(key) or {}
+            ws = mon.get(key)
+            if not isinstance(ws, dict):
+                continue
             # Normal workspaces have an id; special ones (quake console,
             # scratchpad) only have a name/address such as
             # "special:qconsole". Compare whatever each one exposes.
-            if ws.get("id"):
-                visible.add(ws["id"])
+            ws_id = ws.get("id")
+            if isinstance(ws_id, int) and not isinstance(ws_id, bool) and ws_id:
+                visible.add(ws_id)
             for field in ("name", "address"):
                 value = ws.get(field)
-                if value:
+                if isinstance(value, (str, int)) and not isinstance(value, bool) and value:
                     visible.add(str(value))
     return visible
 
 
 def window_visible(client, visible):
-    if client.get("pinned"):
+    if not isinstance(client, dict):
+        return False
+    if client.get("pinned") is True:
         return True
-    ws = client.get("workspace") or {}
-    if ws.get("id") in visible:
+    ws = client.get("workspace")
+    if not isinstance(ws, dict):
+        return False
+    ws_id = ws.get("id")
+    if isinstance(ws_id, int) and not isinstance(ws_id, bool) and ws_id in visible:
         return True
     for field in ("name", "address"):
         value = ws.get(field)
-        if value and str(value) in visible:
+        if isinstance(value, (str, int)) and not isinstance(value, bool) and value and str(value) in visible:
             return True
+    return False
+
+
+SPECIAL_LABELS = {"qconsole": "Console", "scratchpad": "Scratchpad", "magic": "Magic"}
+
+
+def special_name(ws):
+    """"qconsole" for a window on special:qconsole, else "". Hyprland 0.57
+    gives special workspaces no id, only name and address; older ones a
+    negative id and the name."""
+    if not isinstance(ws, dict):
+        return ""
+    for field in ("name", "address"):
+        value = ws.get(field)
+        if isinstance(value, str) and value.startswith("special:"):
+            return value[len("special:"):] or "special"
+    if ws.get("type") == "special":
+        return "special"
+    try:
+        if int(ws.get("id", 0)) < 0 and str(ws.get("name", "")) in ("", "special"):
+            return "special"
+    except (TypeError, ValueError):
+        pass
+    return ""
+
+
+def workspace_label(name):
+    """What a person calls a workspace: "3", "Console", "Scratchpad"."""
+    name = str(name or "")
+    if name.startswith("special:"):
+        key = name[len("special:"):]
+        return SPECIAL_LABELS.get(key, key[:1].upper() + key[1:] if key else "Special")
+    return name
+
+
+def workspace_matches(selector, names):
+    """@3, @qconsole, @special:qconsole, @console and @Scratchpad all work."""
+    sel = str(selector or "").strip().lower()
+    if not sel:
+        return False
+    for raw in names:
+        n = str(raw).lower()
+        if sel == n:
+            return True
+        if n.startswith("special:"):
+            key = n[len("special:"):]
+            if sel in (key, "special:" + key, workspace_label(raw).lower()):
+                return True
     return False
 
 
@@ -941,6 +1190,17 @@ def recover_record(cg, force_legacy=False, drop_unreadable=False):
     return dict(rec.bound), report
 
 
+TERMINAL_REASONS = ("agent", "job", "build", "busy", "shared", "serving")
+
+# Settings `nap set` and the panel may change, with their type. Numbers are
+# clamped by sanitize_config.
+SETTABLE = {
+    "away": bool, "awayAfterSeconds": float, "awayIdleSeconds": float,
+    "smartTerminals": bool, "terminalCpuPercent": float, "terminalQuietSeconds": float,
+    "messengerTier": bool, "reclaim": str, "reclaimAfterMinutes": float,
+}
+
+
 def thaw_record(cg):
     """Back-compatible wrapper: the bound entries still pending."""
     return recover_record(cg)[0]
@@ -978,6 +1238,22 @@ class App:
         self.seen = 0.0
         self.wait_s = None       # this app's wait, from smart mode
         self.factors = []
+        self.hidden_by_away = False  # it went off screen because the screen was covered
+        self.away_nap = False    # this nap started because the user was away
+        self.tier = ""           # "doze" for a messenger
+        self.doze_open = False   # mid-breath
+        self.doze_next = 0.0     # next breath (monotonic)
+        self.doze_close = 0.0    # end of the breath under way
+        self.doze_start = 0.0
+        self.doze_cpu0 = None
+        self.doze_bucket = 2.0   # seconds of stretch left (see Napd.doze_tick)
+        self.doze_bucket_t = 0.0
+        self.activity = None     # terminals.Activity for a smart terminal
+        self.holder = ""         # what keeps a terminal awake, for the panel
+        self.holder_comm = ""
+        self.nap_mem = None      # memory.current when the nap began
+        self.reclaimed = 0       # bytes handed back during this nap
+        self.reclaim_at = 0.0
 
     @property
     def key(self):
@@ -1034,6 +1310,17 @@ class Napd:
         self.power = (False, None)
         self.last_power_read = -1e9
         self.focus = False  # a full-screen window has focus
+        self.away = away.AwayState()
+        self.idle_watcher = None
+        self.hyprlock_checked = -1e9
+        self.hyprlock = False
+        self.audio_event_at = -1e9
+        self.doze_eval_at = -1e9
+        self.last_reclaim_pass = -1e9
+        self.reclaim_supported = None
+        self.meter = energy.Meter(powercap=POWERCAP_ROOT, supply=POWER_ROOT,
+                                  state=self.stats.get("meter"))
+        self.last_meter = -1e9
 
     # ---------------- persistence
 
@@ -1057,6 +1344,11 @@ class Napd:
             hours = [0.0] * 24
         stats["hours"] = [float(x) if isinstance(x, (int, float)) else 0.0 for x in hours]
         stats.setdefault("hourStamp", int(self.wall() // 3600))
+        for key in ("awaySavedToday", "awaySavedTotal", "ramFreedToday", "ramFreedTotal",
+                    "energyToday", "energyTotal", "batteryJToday", "batteryJTotal"):
+            value = stats.get(key)
+            stats[key] = float(value) if isinstance(value, (int, float)) and value >= 0 else 0.0
+        stats["awayNapsToday"] = int(stats.get("awayNapsToday") or 0) if isinstance(stats.get("awayNapsToday"), int) else 0
         return stats
 
     def _roll_stats(self):
@@ -1065,6 +1357,9 @@ class Napd:
             self.stats["day"] = today
             self.stats["todaySaved"] = 0.0
             self.stats["todayNaps"] = 0
+            for key in ("awaySavedToday", "ramFreedToday", "energyToday", "batteryJToday"):
+                self.stats[key] = 0.0
+            self.stats["awayNapsToday"] = 0
         hour = int(self.wall() // 3600)
         shift = hour - int(self.stats.get("hourStamp", hour))
         if shift > 0:
@@ -1073,13 +1368,24 @@ class Napd:
             self.stats["hours"] = hours[shift:] + [0.0] * shift
             self.stats["hourStamp"] = hour
 
-    def _add_saved(self, seconds):
+    def _add_saved(self, seconds, app=None):
         if seconds <= 0:
             return
         self._roll_stats()
         self.stats["todaySaved"] += seconds
         self.stats["totalSaved"] += seconds
         self.stats["hours"][-1] += seconds
+        if app is not None and app.away_nap:
+            self.stats["awaySavedToday"] += seconds
+            self.stats["awaySavedTotal"] += seconds
+        # What the saved CPU time is worth in energy, at this machine's
+        # measured (or, until measured, a typical) cost of a busy core.
+        joules = seconds * self.meter.watts_per_core()
+        self.stats["energyToday"] += joules
+        self.stats["energyTotal"] += joules
+        if self.power[0]:
+            self.stats["batteryJToday"] += joules
+            self.stats["batteryJTotal"] += joules
 
     def save_habits(self):
         try:
@@ -1088,6 +1394,7 @@ class Napd:
             log("could not save habits:", exc)
 
     def save_stats(self):
+        self.stats["meter"] = self.meter.to_state()
         try:
             write_json_atomic(STATS_PATH, self.stats)
         except OSError as exc:
@@ -1122,6 +1429,8 @@ class Napd:
     # ---------------- freezing
 
     def unit_is_safe(self, app):
+        if any(class_matches(c, PROTECTED_CLASSES) for c in app.classes):
+            return False, "protected"
         pids = self.cg.pids(app.cg)
         if not pids:
             return False, "empty"
@@ -1159,9 +1468,20 @@ class Napd:
         app.napping = True
         app.napped_since = self.clock()
         app.nap_cpu_used = 0.0
+        app.tier = "doze" if self.is_messenger(app) else ""
+        app.doze_open = False
+        app.doze_next = app.napped_since + self.doze_interval() if app.tier else 0.0
+        app.nap_mem = self.cg.memory(app.cg)
+        app.reclaimed = 0
+        app.reclaim_at = 0.0
         self.stats["todayNaps"] = int(self.stats.get("todayNaps", 0)) + 1
-        self.habits.napped(app.key)
-        log("napping", app.name, app.unit)
+        if app.away_nap:
+            self.stats.setdefault("awayNapsToday", 0)
+            self.stats["awayNapsToday"] = int(self.stats.get("awayNapsToday", 0)) + 1
+        else:
+            # Naps the user's absence caused say nothing about their habits.
+            self.habits.napped(app.key)
+        log("napping", app.name, app.unit, "(dozing)" if app.tier else "", "(away)" if app.away_nap else "")
         return True
 
     def thaw(self, app, why=""):
@@ -1170,6 +1490,9 @@ class Napd:
         self.release(app.cg, app.ident)
         app.napping = False
         app.napped_since = None
+        app.doze_open = False
+        app.away_nap = False
+        app.tier = ""
         app.hidden_since = None if app.visible else self.clock()
         log("woke", app.name, why)
 
@@ -1257,10 +1580,12 @@ class Napd:
             self.focus = bool(fs) and fs not in (0, "0", False)
         else:
             self.focus = False
-        if clients is None or monitors is None:
+        if not isinstance(clients, list) or not isinstance(monitors, list):
             return False
-        vis_ids = visible_workspaces(monitors)
         now = self.clock()
+        self.read_screen(monitors, clients, now)
+        covered = self.cfg["away"] and self.away.covered
+        vis_ids = visible_workspaces([m for m in monitors if isinstance(m, dict)])
         seen = {}
         for client in clients:
             if not isinstance(client, dict) or not client.get("mapped", True):
@@ -1281,8 +1606,13 @@ class Napd:
             entry["titles"].append(str(client.get("title") or "")[:200])
             entry["count"] += 1
             entry["pids"].add(pid)
-            ws = client.get("workspace") or {}
-            name = str(ws.get("name", ws.get("id", "")))[:40]
+            ws = client.get("workspace")
+            ws = ws if isinstance(ws, dict) else {}
+            special = special_name(ws)
+            if special:
+                name = ("special:" + special)[:40]
+            else:
+                name = str(ws.get("name", ws.get("id", "")))[:40]
             if name and name not in entry["ws"]:
                 entry["ws"].append(name)
             on = window_visible(client, vis_ids)
@@ -1294,6 +1624,7 @@ class Napd:
                 ws_id = 0
             if len(entry["wins"]) < 16:
                 entry["wins"].append({"address": str(client.get("address") or "")[:40], "ws": name, "wsId": ws_id,
+                                      "special": special[:40],
                                       "title": str(client.get("title") or "")[:200], "visible": on})
 
         with self.lock:
@@ -1318,17 +1649,24 @@ class Napd:
                 app.wins = entry["wins"]
                 app.seen = now
                 was_visible = app.visible
-                app.visible = entry["visible"]
+                # A covered screen (locked, screensaver, display off) shows
+                # nothing: every window counts as off screen.
+                app.visible = entry["visible"] and not covered
                 if app.visible:
-                    if not was_visible and app.hidden_since is not None:
+                    # Coming back from a covered screen isn't the user
+                    # returning to this app, so it teaches smart mode nothing.
+                    learn = not app.hidden_by_away
+                    if not was_visible and app.hidden_since is not None and learn:
                         self.habits.came_back(app.key, now - app.hidden_since)
                     if app.napping:
-                        if app.napped_since is not None:
+                        if app.napped_since is not None and learn and not app.away_nap:
                             self.habits.woke_after(app.key, now - app.napped_since)
                         self.thaw(app, "on screen")
                     app.hidden_since = None
+                    app.hidden_by_away = False
                 elif was_visible or app.hidden_since is None:
                     app.hidden_since = now
+                    app.hidden_by_away = bool(covered and entry["visible"])
             for unit in list(self.apps):
                 if unit not in seen:
                     app = self.apps[unit]
@@ -1338,6 +1676,36 @@ class Napd:
                         self.thaw(app, "no windows")
                     del self.apps[unit]
         return True
+
+    def read_screen(self, monitors, clients, now):
+        """Feeds the away state from what Hyprland reports: lock, screensaver
+        and DPMS. Layers are read only when away mode is on."""
+        if not self.cfg["away"]:
+            if self.away.update(now, screen={}, idle=False):
+                self.force_eval = True
+            return
+        layers = self.hypr.json("layers")
+        lock_known = any(isinstance(m, dict) and isinstance(m.get("solitaryBlockedBy"), list) for m in monitors)
+        if not lock_known and now - self.hyprlock_checked >= 2.0:
+            # A Hyprland without solitaryBlockedBy: Omarchy 3's hyprlock.
+            self.hyprlock_checked = now
+            self.hyprlock = away.hyprlock_running()
+        screen = away.screen_state(monitors, layers, clients, hyprlock=self.hyprlock and not lock_known)
+        idle = self.idle_watcher.idle if self.idle_watcher is not None else False
+        if self.away.update(now, screen=screen, idle=idle):
+            log("away:", self.away.why or "back")
+            self.force_eval = True
+
+    def covered_poll(self):
+        w = self.idle_watcher
+        if w is not None and w.status == "ok":
+            return TICK if w.idle else 0.1
+        return 0.25
+
+    def on_idle(self, idle):
+        """From the Wayland idle watcher's thread."""
+        self.dirty.set()
+        self.force_eval = True
 
     def read_options(self):
         self.anr_enabled = self.hypr.option_int("misc:enable_anr_dialog", 1) != 0
@@ -1353,11 +1721,46 @@ class Napd:
 
     # ---------------- deciding
 
+    def matches(self, app, patterns):
+        return class_matches(app.name, patterns) or any(class_matches(c, patterns) for c in app.classes)
+
+    def is_terminal(self, app):
+        return self.matches(app, self.cfg["terminals"])
+
+    def is_messenger(self, app):
+        return bool(self.cfg["messengerTier"]) and self.matches(app, self.cfg["messengers"])
+
+    def terminal_reason(self, app, pids, signals, now):
+        """Why a terminal or editor must stay awake, or "" when it is truly
+        idle and has been for terminalQuietSeconds. See bin/terminals.py."""
+        procs = terminals.table(pids)
+        reason, pid = terminals.holders(procs, app.window_pids, signals.get("listen", ()))
+        if not reason:
+            servers = terminals.mux_servers(procs)
+            if servers and servers & signals.get("muxClients", {}).get(app.cg, set()):
+                reason = "shared"
+        if app.activity is None:
+            app.activity = terminals.Activity()
+        wchar = sum(r.get("wchar", 0) for p, r in procs.items() if p not in app.window_pids)
+        app.activity.feed(now, self.cg.cpu_usec(app.cg), wchar, self.cfg["terminalCpuPercent"])
+        if not reason and app.activity.quiet_for(now) < self.cfg["terminalQuietSeconds"] and not app.napping:
+            reason = "busy"
+        app.holder = reason
+        if reason and pid is not None:
+            app.holder_comm = procs.get(pid, {}).get("comm", "")[:40]
+        return reason
+
     def keep_awake_reason(self, app, signals):
         keep = self.cfg["keepAwake"]
-        if class_matches(app.name, self.cfg["neverNap"]) or any(class_matches(c, self.cfg["neverNap"]) for c in app.classes):
+        if self.matches(app, self.cfg["neverNap"]):
             return "never"
         pids = set(self.cg.pids(app.cg))
+        if self.is_terminal(app):
+            if not self.cfg["smartTerminals"]:
+                return "terminal"
+            why = self.terminal_reason(app, pids, signals, self.clock())
+            if why:
+                return why
         if keep["audio"] and pids & signals.get("audio", set()):
             return "audio"
         if keep["microphone"] and pids & signals.get("mic", set()):
@@ -1410,8 +1813,23 @@ class Napd:
             signals["share"] = screenshare_pids()
         if keep["downloads"]:
             signals["rx"] = tcp_rx_by_pid()
-        if keep.get("serving", True):
-            signals["serving"] = serving_pids()
+        if keep.get("serving", True) or any(self.is_terminal(a) for a in candidates):
+            signals["serving"], signals["listen"] = tcp_tables()
+        if self.cfg["smartTerminals"]:
+            # A multiplexer server one terminal holds and another's client
+            # attaches to: freezing the first would hang the second.
+            clients_by_unit = {}
+            for a in self.apps.values():
+                if self.is_terminal(a):
+                    clients_by_unit[a.cg] = terminals.mux_clients(terminals.table(self.cg.pids(a.cg)))
+            shared = {}
+            for cg in clients_by_unit:
+                others = set()
+                for other, names in clients_by_unit.items():
+                    if other != cg:
+                        others |= names
+                shared[cg] = others
+            signals["muxClients"] = shared
         return signals
 
     def evaluate(self):
@@ -1432,6 +1850,9 @@ class Napd:
             if now - self.last_power_read >= 30:
                 self.last_power_read = now
                 self.power = smart.read_power(POWER_ROOT)
+            away_on = self.cfg["away"] and self.away.away
+            away_wait = float(self.cfg["awayAfterSeconds"])
+            away_since = self.away.since if self.away.since is not None else now
             for app in hidden:
                 if self.cfg["smart"]:
                     app.wait_s, app.factors = smart.smart_wait(
@@ -1439,6 +1860,12 @@ class Napd:
                         self.power[0], self.power[1], self.focus)
                 else:
                     app.wait_s, app.factors = base, []
+                if away_on and away_wait < app.wait_s:
+                    # Away: the short wait, counted from when the user left
+                    # (or from when the app went off screen, if later).
+                    start = max(app.hidden_since if app.hidden_since is not None else now, away_since)
+                    app.wait_s = min(app.wait_s, max(0.0, start - (app.hidden_since or start)) + away_wait)
+                    app.factors = ["away"] + [f for f in app.factors if f != "away"][:5]
                 wait = app.wait_s
                 reason = self.keep_awake_reason(app, signals)
                 if app.woken_until > now and not reason:
@@ -1452,8 +1879,14 @@ class Napd:
                     continue
                 due = app.hidden_since is not None and now - app.hidden_since >= wait
                 if due or app.forced_until > now:
+                    forced = app.forced_until > now
                     app.forced_until = 0.0
-                    self.freeze(app)
+                    base_due = app.hidden_since is not None and now - app.hidden_since >= (
+                        smart.smart_wait(base, self.habits.get(app.key), app.bg_rate, self.power[0],
+                                         self.power[1], self.focus)[0] if self.cfg["smart"] else base)
+                    app.away_nap = bool(away_on and not forced and not base_due)
+                    if not self.freeze(app):
+                        app.away_nap = False
             for app in self.apps.values():
                 if app.visible:
                     app.reason = "visible"
@@ -1475,7 +1908,7 @@ class Napd:
                         if app.bg_rate:
                             saved = max(0.0, app.bg_rate * dt - used)
                             app.saved_s += saved
-                            self._add_saved(saved)
+                            self._add_saved(saved, app)
                     elif not app.visible:
                         rate = used / dt
                         app.bg_rate = rate if app.bg_rate is None else app.bg_rate * 0.8 + rate * 0.2
@@ -1487,7 +1920,7 @@ class Napd:
         if now < self.next_breath:
             return
         with self.lock:
-            napping = [a for a in self.apps.values() if a.napping]
+            napping = [a for a in self.apps.values() if a.napping and a.tier != "doze"]
         scale = 2.0 if now < self.breathe_backoff_until else 1.0
         self.next_breath = now + self.breathe_interval()
         if not napping:
@@ -1500,6 +1933,212 @@ class Napd:
                 # Its record entry stays in place for the whole breath.
                 if app.napping and self.apps.get(app.cg) is app:
                     self.cg.set_frozen(app.cg, True, app.ident)
+
+    # ---------------- dozing (the messenger tier)
+    #
+    # A dozing app is frozen like any napping one, but breathes every
+    # messengerBreatheEvery seconds (1 s) for messengerBreatheMs (200 ms):
+    # a message that lands while it is frozen waits in the kernel's socket
+    # buffer and is handled within a second. A breath in which the app kept
+    # busy (it used over half of it) is stretched in 250 ms steps, up to 2 s,
+    # so decrypting and showing a notification or starting a ring finishes
+    # at once, and an evaluation is asked for so a call's audio stream is
+    # seen and holds it awake. The stretch comes from a bucket of 2 s that
+    # refills at 0.1 s a second: a burst gets all of it, an app that is busy
+    # all the time gets little more than its plain breaths. Nothing here
+    # blocks the main loop.
+
+    DOZE_STEP = 0.25
+    DOZE_MAX_EXTRA = 2.0
+    DOZE_REFILL = 0.1
+
+    def doze_interval(self):
+        every = float(self.cfg.get("messengerBreatheEvery", 1.0))
+        return max(0.5, min(every, self.breathe_interval()))
+
+    def doze_tick(self):
+        """Opens and closes dozing apps' breaths that are due. Returns
+        seconds until the next one is due (None when nothing dozes)."""
+        now = self.clock()
+        soonest = None
+        breath = self.cfg.get("messengerBreatheMs", 200) / 1000.0
+        if now < self.breathe_backoff_until:
+            breath *= 2.0
+        with self.lock:
+            for app in list(self.apps.values()):
+                if not app.napping or app.tier != "doze":
+                    continue
+                if not app.doze_open and now >= app.doze_next:
+                    if app.doze_bucket_t:
+                        app.doze_bucket = min(self.DOZE_MAX_EXTRA,
+                                              app.doze_bucket + (now - app.doze_bucket_t) * self.DOZE_REFILL)
+                    app.doze_bucket_t = now
+                    app.doze_cpu0 = self.cg.cpu_usec(app.cg)
+                    if self.cg.set_frozen(app.cg, False, app.ident):
+                        app.doze_open = True
+                        app.doze_start = now
+                        app.doze_close = now + breath
+                    else:
+                        app.doze_next = now + self.doze_interval()
+                elif app.doze_open and now >= app.doze_close:
+                    used = None
+                    usage = self.cg.cpu_usec(app.cg)
+                    if usage is not None and app.doze_cpu0 is not None:
+                        used = (usage - app.doze_cpu0) / 1e6
+                    span = max(1e-3, now - app.doze_start)
+                    extra = now - app.doze_start - breath
+                    if used is not None and used > 0.5 * span and extra < self.DOZE_MAX_EXTRA \
+                            and app.doze_bucket >= self.DOZE_STEP:
+                        # Still working: let it finish.
+                        app.doze_bucket -= self.DOZE_STEP
+                        app.doze_close = now + self.DOZE_STEP
+                        if now - self.doze_eval_at >= 2.0:
+                            self.doze_eval_at = now
+                            self.force_eval = True
+                            self.dirty.set()
+                    else:
+                        if used is not None and used > 0.02 and now - self.doze_eval_at >= 2.0:
+                            self.doze_eval_at = now
+                            self.force_eval = True
+                            self.dirty.set()
+                        # Its record entry stayed in place for the breath.
+                        self.cg.set_frozen(app.cg, True, app.ident)
+                        app.doze_open = False
+                        app.doze_next = now + self.doze_interval()
+                due = app.doze_close if app.doze_open else app.doze_next
+                left = max(0.0, due - now)
+                soonest = left if soonest is None else min(soonest, left)
+        return soonest
+
+    # ---------------- memory
+    #
+    # Apps asleep for reclaimAfterMinutes hand memory back through
+    # memory.reclaim (Linux 5.19+), gently: at most a tenth of what they hold
+    # or 256 MiB per step, one step per app every ten minutes, and never
+    # below half of what they held when the nap began (or 64 MiB), so their
+    # working set is still there when they wake. In "pressure" mode (the
+    # default) only while memory runs short: under 15% available, or PSI
+    # memory "some" over 10% in the last ten seconds. Napping apps are then
+    # the first to give way, before the apps in use.
+
+    RECLAIM_EVERY = 600.0
+    RECLAIM_STEP_MAX = 256 << 20
+    RECLAIM_FLOOR = 64 << 20
+
+    @staticmethod
+    def memory_pressure(meminfo=None, psi=None):
+        meminfo = meminfo or MEMINFO_PATH
+        psi = psi or PSI_MEMORY_PATH
+        total = avail = None
+        try:
+            with open(meminfo) as fh:
+                for line in fh:
+                    if line.startswith("MemTotal:"):
+                        total = int(line.split()[1])
+                    elif line.startswith("MemAvailable:"):
+                        avail = int(line.split()[1])
+        except (OSError, ValueError, IndexError):
+            pass
+        if total and avail is not None and avail < total * 0.15:
+            return True
+        try:
+            with open(psi) as fh:
+                for line in fh:
+                    if line.startswith("some "):
+                        for part in line.split()[1:]:
+                            if part.startswith("avg10=") and float(part[6:]) > 10.0:
+                                return True
+        except (OSError, ValueError):
+            pass
+        return False
+
+    def reclaim(self, now=None):
+        """One reclaim pass over long-napping apps. Returns bytes freed."""
+        now = self.clock() if now is None else now
+        mode = self.cfg.get("reclaim", "pressure")
+        if mode == "off" or self.reclaim_supported is False:
+            return 0
+        after = self.cfg.get("reclaimAfterMinutes", 30) * 60.0
+        with self.lock:
+            due = [a for a in self.apps.values()
+                   if a.napping and a.napped_since is not None and now - a.napped_since >= after
+                   and now - a.reclaim_at >= self.RECLAIM_EVERY]
+        if not due or (mode == "pressure" and not self.memory_pressure()):
+            return 0
+        freed_total = 0
+        for app in due:
+            with self.lock:
+                if not app.napping or self.apps.get(app.cg) is not app:
+                    continue
+                app.reclaim_at = now
+                current = self.cg.memory(app.cg)
+                if current is None:
+                    continue
+                floor = max(self.RECLAIM_FLOOR, int((app.nap_mem or current) * 0.5))
+                room = current - floor
+                if room <= 0:
+                    continue
+                step = min(self.RECLAIM_STEP_MAX, max(1 << 20, current // 10), room)
+                freed = self.cg.reclaim_bound(app.cg, app.ident, step)
+            if freed == Cgroups.UNSUPPORTED:
+                if self.reclaim_supported is None:
+                    log("memory.reclaim isn't available here; not handing memory back")
+                self.reclaim_supported = False
+                return freed_total
+            self.reclaim_supported = True
+            if freed:
+                app.reclaimed += freed
+                freed_total += freed
+                self._roll_stats()
+                self.stats["ramFreedToday"] += freed
+                self.stats["ramFreedTotal"] += freed
+                log("handed back %d MiB from %s" % (freed >> 20, app.name))
+        return freed_total
+
+    def sample_energy(self, now):
+        if now - self.last_meter >= 30.0:
+            self.last_meter = now
+            try:
+                self.meter.sample(now)
+            except Exception as exc:  # noqa: BLE001 - a bad sysfs file never stops napd
+                log("energy reading failed:", exc)
+
+    def watch_audio(self):
+        """A new playback or recording stream (a call starting, a ring) gets
+        an evaluation right away, so its app is held awake within a second
+        rather than at the next five-second evaluation."""
+        while not self.stop.is_set():
+            try:
+                proc = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL)
+            except OSError:
+                return
+            try:
+                while not self.stop.is_set():
+                    ready, _, _ = select.select([proc.stdout], [], [], 1.0)
+                    if not ready:
+                        if proc.poll() is not None:
+                            break
+                        continue
+                    line = proc.stdout.readline().decode("utf-8", "replace")
+                    if not line:
+                        break
+                    if "'new'" in line and ("sink-input" in line or "source-output" in line):
+                        now = self.clock()
+                        if now - self.audio_event_at >= 1.0:
+                            self.audio_event_at = now
+                            self.force_eval = True
+                            self.dirty.set()
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+            self.stop.wait(5.0)
+
+    def start_idle_watcher(self):
+        if self.idle_watcher is not None:
+            return
+        self.idle_watcher = away.IdleWatcher(self.cfg["awayIdleSeconds"], self.on_idle)
+        threading.Thread(target=self.idle_watcher.run, daemon=True).start()
 
     # ---------------- events
 
@@ -1580,10 +2219,19 @@ class Napd:
             groups.setdefault(app.name.lower(), []).append(app)
         out = {}
         for same in groups.values():
-            same.sort(key=lambda a: (min([w["wsId"] for w in a.wins] or [1 << 30]), a.unit))
+            same.sort(key=lambda a: (min([self._ws_order(w) for w in a.wins] or [1 << 30]), a.unit))
             for i, app in enumerate(same):
                 out[app.unit] = (i + 1, len(same))
         return out
+
+    @staticmethod
+    def _ws_order(win):
+        """Normal workspaces by number; special ones (no id on Hyprland 0.57,
+        a negative one before) and unknown ones after every numbered one."""
+        if win.get("special"):
+            return 1 << 29
+        ws_id = win.get("wsId", 0)
+        return ws_id if isinstance(ws_id, int) and ws_id > 0 else 1 << 29
 
     def find_all(self, key):
         """Apps a selector names: a unit id, NAME, NAME#N (its number),
@@ -1606,7 +2254,7 @@ class Napd:
                 continue
             if num is not None and numbers.get(app.unit, (0, 0))[0] != int(num):
                 continue
-            if ws is not None and ws not in app.workspaces:
+            if ws is not None and not workspace_matches(ws, app.workspaces):
                 continue
             out.append(app)
         out.sort(key=lambda a: numbers.get(a.unit, (0, 0)))
@@ -1677,7 +2325,12 @@ class Napd:
                     return {"ok": False, "error": "no window"}
                 # Its hidden window first: that is the one being looked for.
                 wins.sort(key=lambda w: w["visible"])
-                return {"ok": True, "address": wins[0]["address"], "app": self.label(app)}
+                reply = {"ok": True, "address": wins[0]["address"], "app": self.label(app)}
+                if wins[0].get("special") and not wins[0]["visible"]:
+                    # On a hidden special workspace (the Quake console, the
+                    # scratchpad): the CLI shows it if focusing alone doesn't.
+                    reply["special"] = wins[0]["special"]
+                return reply
             if cmd in ("never", "allow"):
                 klass = str(arg or "").strip()[:200]
                 if not klass:
@@ -1727,6 +2380,20 @@ class Napd:
                 elif key == "smart":
                     on = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on", "yes")
                     self.update_config(lambda cfg: cfg.__setitem__("smart", on))
+                    self.force_eval = True
+                elif key in SETTABLE:
+                    if SETTABLE[key] is bool:
+                        val = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on", "yes")
+                    else:
+                        val = value
+                    if key == "reclaim" and val not in ("off", "pressure", "always"):
+                        return {"ok": False, "error": "reclaim is off, pressure or always"}
+                    if SETTABLE[key] is float and (isinstance(val, bool) or not isinstance(val, (int, float))):
+                        try:
+                            val = float(val)
+                        except (TypeError, ValueError):
+                            return {"ok": False, "error": "%s needs a number" % key}
+                    self.update_config(lambda cfg: cfg.__setitem__(key, val))
                     self.force_eval = True
                 elif key.startswith("keepAwake.") and key.split(".", 1)[1] in DEFAULT_CONFIG["keepAwake"]:
                     sub = key.split(".", 1)[1]
@@ -1831,6 +2498,12 @@ class Napd:
                 "never": class_matches(app.name, never) or any(class_matches(c, never) for c in app.classes),
                 "waitSeconds": int(round(app_wait)),
                 "factors": list(app.factors)[:6] if status in ("waiting", "napping") else [],
+                "tier": app.tier if app.napping else ("doze" if self.is_messenger(app) else ""),
+                "terminal": self.is_terminal(app),
+                "holder": (app.holder_comm or "")[:40] if status == "held" and app.reason in TERMINAL_REASONS else "",
+                "awayNap": bool(app.napping and app.away_nap),
+                "reclaimed": int(app.reclaimed) if app.napping else 0,
+                "workspaceLabels": [workspace_label(w)[:40] for w in app.workspaces[:12]],
             })
         order = {"napping": 0, "waiting": 1, "held": 2, "visible": 3}
         apps.sort(key=lambda a: (order.get(a["status"], 9), a["napAt"], a["name"].lower(), a["instance"]))
@@ -1855,7 +2528,45 @@ class Napd:
             "totalSaved": int(self.stats["totalSaved"]),
             "hours": [int(round(x)) for x in self.stats["hours"]],
             "backgroundCpu": round(sum((a.bg_rate or 0.0) for a in self.apps.values() if not a.visible and not a.napping) * 100.0),
+            "away": {
+                "enabled": self.cfg["away"],
+                "active": bool(self.cfg["away"] and self.away.away),
+                "why": self.away.why if self.cfg["away"] else "",
+                "since": int(round(offset + self.away.since)) if self.cfg["away"] and self.away.since is not None else 0,
+                "afterSeconds": self.cfg["awayAfterSeconds"],
+                "idleSeconds": self.cfg["awayIdleSeconds"],
+                "idleSignal": self.idle_watcher.status if self.idle_watcher is not None else "off",
+                "savedToday": int(self.stats.get("awaySavedToday", 0)),
+                "savedTotal": int(self.stats.get("awaySavedTotal", 0)),
+                "napsToday": int(self.stats.get("awayNapsToday", 0)),
+            },
+            "smartTerminals": self.cfg["smartTerminals"],
+            "messengerTier": self.cfg["messengerTier"],
+            "dozing": sum(1 for a in self.apps.values() if a.napping and a.tier == "doze"),
+            "memory": {
+                "reclaim": self.cfg["reclaim"],
+                "supported": self.reclaim_supported,
+                "freedToday": int(self.stats.get("ramFreedToday", 0)),
+                "freedTotal": int(self.stats.get("ramFreedTotal", 0)),
+                "freedNow": int(sum(a.reclaimed for a in self.apps.values() if a.napping)),
+                "napping": int(sum((self.cg.memory(a.cg) or 0) for a in self.apps.values() if a.napping)),
+            },
+            "energy": self.energy_snapshot(),
             "apps": apps[:64],
+        }
+
+    def energy_snapshot(self):
+        draw = self.meter.battery_draw()
+        bat_j = float(self.stats.get("batteryJToday", 0.0))
+        return {
+            "source": self.meter.source(),            # rapl, battery or typical
+            "wattsPerCore": round(self.meter.watts_per_core(), 2),
+            "todayWh": round(float(self.stats.get("energyToday", 0.0)) / 3600.0, 3),
+            "totalWh": round(float(self.stats.get("energyTotal", 0.0)) / 3600.0, 3),
+            "batteryDrawW": round(draw, 2) if draw else 0,
+            # Energy saved while on battery, at the measured battery draw.
+            "batteryMinutesToday": round(energy.battery_minutes(bat_j, draw), 1),
+            "estimate": True,
         }
 
     def habit_list(self, base):
@@ -1914,7 +2625,9 @@ class Napd:
             threading.Thread(target=self.hypr.events, args=(self.on_event, self.stop), daemon=True),
             threading.Thread(target=self.serve_control, daemon=True),
             threading.Thread(target=self.watch_clipboard, daemon=True),
+            threading.Thread(target=self.watch_audio, daemon=True),
         ]
+        self.start_idle_watcher()
         for t in threads:
             t.start()
         self.refresh_windows()
@@ -1924,7 +2637,12 @@ class Napd:
         try:
             while not self.stop.is_set():
                 now = self.clock()
-                if self.dirty.is_set() or now - last_refresh >= 5.0:
+                # While the screen is covered, look often, so what is on
+                # screen wakes the moment it unlocks: ten times a second once
+                # someone is at the keyboard (typing the password), every half
+                # second while nobody is.
+                refresh_every = self.covered_poll() if (self.cfg["away"] and self.away.covered) else 5.0
+                if self.dirty.is_set() or now - last_refresh >= refresh_every:
                     self.dirty.clear()
                     if self.refresh_windows():
                         last_good = now
@@ -1942,14 +2660,25 @@ class Napd:
                     self.read_options()
                 self.retry_thaws()
                 self.breathe()
+                next_doze = self.doze_tick()
+                if self.idle_watcher is not None:
+                    self.idle_watcher.set_timeout(self.cfg["awayIdleSeconds"])
+                self.sample_energy(now)
+                if now - self.last_reclaim_pass >= 60:
+                    self.last_reclaim_pass = now
+                    self.reclaim(now)
                 self.write_state()
                 if now - last_stats_save >= 60:
                     last_stats_save = now
                     self.save_stats()
                     self.save_habits()
-                self.dirty.wait(TICK)
+                wait = TICK if next_doze is None else max(0.01, min(TICK, next_doze))
+                wait = min(wait, refresh_every)
+                self.dirty.wait(wait)
         finally:
             self.stop.set()
+            if self.idle_watcher is not None:
+                self.idle_watcher.close()
             self.thaw_all("stop")
             self.save_stats()
             self.save_habits()

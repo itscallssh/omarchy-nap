@@ -4,7 +4,7 @@ const path = require("path")
 const assert = require("assert")
 
 const src = fs.readFileSync(path.join(__dirname, "..", "Model.js"), "utf8").replace(".pragma library", "")
-const M = new Function(src + "\nreturn { parseState, shortDuration, clock, waitProgress, mode, bars, cursorTargets, moveCursor, cleanText, groupOf, sortApps, groupCounts, freedCpu, hourStart, nextTab, cleanFactors }")()
+const M = new Function(src + "\nreturn { parseState, shortDuration, clock, waitProgress, mode, bars, cursorTargets, moveCursor, cleanText, groupOf, sortApps, groupCounts, freedCpu, hourStart, nextTab, cleanFactors, bytesText, nudgeAway, AWAY_STEPS, parseAway, parseMemory, parseEnergy }")()
 
 let passed = 0
 function test(name, fn) { fn(); passed++; console.log("ok - " + name) }
@@ -87,7 +87,9 @@ test("keyboard cursor", () => {
   assert.deepStrictEqual(t.map(x => x.kind), ["pause", "wake", "app", "app", "app"])
   assert.deepStrictEqual(M.cursorTargets(3, "insights"), [])
   const st = M.cursorTargets(3, "settings").map(x => x.kind)
-  assert.deepStrictEqual(st, ["smart", "slider", "keep", "keep", "keep", "keep", "keep", "keep", "keep", "forget"])
+  // Top to bottom, as the Settings tab draws them.
+  assert.deepStrictEqual(st, ["smart", "slider", "away", "awaySlider", "terminals", "messengers", "reclaim",
+                              "keep", "keep", "keep", "keep", "keep", "keep", "keep", "forget"])
   assert.strictEqual(M.nextTab("apps", 1), "insights")
   assert.strictEqual(M.nextTab("apps", -1), "settings")
   assert.strictEqual(M.nextTab("bogus", 1), "insights")
@@ -134,6 +136,70 @@ test("smart fields are validated", () => {
   assert.deepStrictEqual(st.apps[0].factors, ["battery"])
   assert.strictEqual(st.apps[0].waitSeconds, 420)
   assert.strictEqual(M.parseState(JSON.stringify({ running: true })).smart, true)
+})
+
+
+test("away, memory and energy are validated", () => {
+  const s = M.parseState(JSON.stringify({ running: true,
+    away: { enabled: true, active: true, why: "rm -rf", since: -1, afterSeconds: 5, savedToday: "x" },
+    memory: { reclaim: "evil", supported: "yes", freedToday: -5, freedNow: 1e20 },
+    energy: { source: "guess", wattsPerCore: 1e9, todayWh: -2, batteryMinutesToday: "12" } }))
+  assert.strictEqual(s.away.why, "")
+  assert.strictEqual(s.away.afterSeconds, 10)
+  assert.strictEqual(s.away.savedToday, 0)
+  assert.strictEqual(s.memory.reclaim, "pressure")
+  assert.strictEqual(s.memory.supported, null)
+  assert.strictEqual(s.memory.freedToday, 0)
+  assert.strictEqual(s.memory.freedNow, 1e15)
+  assert.strictEqual(s.energy.source, "typical")
+  assert.strictEqual(s.energy.wattsPerCore, 100)
+  assert.strictEqual(s.energy.todayWh, 0)
+  assert.strictEqual(s.energy.batteryMinutesToday, 12)
+  const old = M.parseState(JSON.stringify({ running: true }))
+  assert.strictEqual(old.away.enabled, true)
+  assert.strictEqual(old.smartTerminals, true)
+  assert.strictEqual(old.messengerTier, true)
+})
+
+test("terminal reasons, doze and workspace labels survive parsing", () => {
+  const s = M.parseState(JSON.stringify({ running: true, apps: [
+    { name: "kitty", status: "held", reason: "agent", holder: "claude\u001b[2J", terminal: true, workspaceLabels: ["Console"], workspaces: ["special:qconsole"] },
+    { name: "Telegram", status: "napping", tier: "doze", awayNap: true, factors: ["away", "bogus"] },
+    { name: "x", status: "napping", tier: "deep" }] }))
+  assert.strictEqual(s.apps[0].reason, "agent")
+  assert.strictEqual(s.apps[0].holder, "claude [2J")
+  assert.deepStrictEqual(s.apps[0].workspaceLabels, ["Console"])
+  assert.strictEqual(s.apps[1].tier, "doze")
+  assert.strictEqual(s.apps[1].awayNap, true)
+  assert.deepStrictEqual(s.apps[1].factors, ["away"])
+  assert.strictEqual(s.apps[2].tier, "")
+})
+
+test("bytes read like a person would say them", () => {
+  assert.strictEqual(M.bytesText(0), "0 B")
+  assert.strictEqual(M.bytesText(1536), "1.5 KB")
+  assert.strictEqual(M.bytesText(340 * 1048576), "340 MB")
+  assert.strictEqual(M.bytesText(1.25 * 1073741824), "1.3 GB")
+  assert.strictEqual(M.bytesText(-4), "0 B")
+  assert.strictEqual(M.bytesText("junk"), "0 B")
+})
+
+test("the away slider walks fixed steps", () => {
+  assert.strictEqual(M.nudgeAway(60, 1), 90)
+  assert.strictEqual(M.nudgeAway(60, -1), 45)
+  assert.strictEqual(M.nudgeAway(15, -1), 15)
+  assert.strictEqual(M.nudgeAway(600, 1), 600)
+  assert.strictEqual(M.nudgeAway(70, 0), 90)
+  assert.ok(M.AWAY_STEPS.indexOf(M.nudgeAway(60, 0)) >= 0)
+})
+
+test("settings targets follow the away switch", () => {
+  const on = M.cursorTargets(0, "settings", true).map(t => t.kind)
+  const off = M.cursorTargets(0, "settings", false).map(t => t.kind)
+  for (const k of ["away", "terminals", "messengers", "reclaim"]) assert.ok(on.includes(k), k)
+  assert.ok(on.includes("awaySlider"))
+  assert.ok(!off.includes("awaySlider"))
+  assert.strictEqual(on.length, off.length + 1)
 })
 
 console.log(passed + " model tests passed")

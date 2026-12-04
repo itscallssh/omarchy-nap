@@ -49,7 +49,7 @@ Panel {
   readonly property int freedCpu: Model.freedCpu(apps)
   property int chartHover: -1
   property string tab: "apps"
-  readonly property var targets: Model.cursorTargets(apps.length, tab)
+  readonly property var targets: Model.cursorTargets(apps.length, tab, !(napState.away && napState.away.enabled === false))
   readonly property bool sleeping: mode === "napping"
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -80,8 +80,24 @@ Panel {
     serving: "\u{F0318}",      // md-lan_connect
     woken: "\u{F0599}",        // md-weather_sunny
     protected: "\u{F0498}",    // md-shield
-    visible: "\u{F0208}"       // md-eye
+    visible: "\u{F0208}",      // md-eye
+    terminal: "\u{F018D}",     // md-console
+    agent: "\u{F06A9}",        // md-robot
+    job: "\u{F040A}",          // md-play
+    build: "\u{F08EA}",        // md-hammer
+    busy: "\u{F061A}",         // md-chip
+    shared: "\u{F0337}",       // md-link
+    doze: "\u{F009A}"          // md-bell
   })
+
+  function bytes(n) {
+    return Model.bytesText(n, fmt, { b: strings.t("unit.b"), kb: strings.t("unit.kb"), mb: strings.t("unit.mb"), gb: strings.t("unit.gb") })
+  }
+
+  // "1 m 30 s" style for the away wait: minutes once it's a whole number of them.
+  function secondsText(n) {
+    return n >= 60 && n % 60 === 0 ? minutesText(n / 60) : dur(n)
+  }
 
   function minutesText(n) {
     return fill(strings.tn("slider.value", n), [fmt(n)])
@@ -89,6 +105,7 @@ Panel {
 
   function subtitleFor(app) {
     if (!app) return ""
+    if (app.status === "napping" && app.tier === "doze") return fill(strings.t("row.dozing"), [dur(nowSec - app.nappedSince)])
     if (app.status === "napping") return fill(strings.t("row.napping"), [dur(nowSec - app.nappedSince)])
     if (app.status === "waiting") {
       let wait = app.waitSeconds > 0 ? app.waitSeconds : (napState.napAfterMinutes || 5) * 60
@@ -99,13 +116,14 @@ Panel {
     }
     if (app.never) return strings.t("reason.never")
     if (app.status === "visible") return strings.t("row.onScreen")
-    return strings.t("reason." + (app.reason || "held"))
+    var why = strings.t("reason." + (app.reason || "held"))
+    return app.holder ? fill(strings.t("row.holder"), [why, app.holder]) : why
   }
 
   function subtitleIconFor(app) {
     if (!app) return ""
     if (app.status === "waiting") return app.factors && app.factors.length > 0 ? factorIcons[app.factors[0]] || "" : ""
-    if (app.status === "napping") return ""
+    if (app.status === "napping") return app.tier === "doze" ? reasonIcons.doze : ""
     if (app.never) return reasonIcons.never
     if (app.status === "visible") return reasonIcons.visible
     return reasonIcons[app.reason] || ""
@@ -170,13 +188,20 @@ Panel {
     heavy: "\u{F061A}",           // md-chip
     battery: "\u{F0079}",         // md-battery
     lowBattery: "\u{F0083}",      // md-battery_alert
-    focus: "\u{F0293}"            // md-fullscreen
+    focus: "\u{F0293}",           // md-fullscreen
+    away: "\u{F033E}"             // md-lock
   })
 
   // The live conditions smart mode is reacting to, as chips on the Apps tab.
   readonly property var conditions: {
     var out = []
-    if (!napState.smart || mode === "off" || mode === "paused" || mode === "stopped") return out
+    if (mode === "off" || mode === "paused" || mode === "stopped") return out
+    var aw = napState.away || {}
+    if (aw.active && aw.why)
+      out.push({ icon: factorIcons.away, text: fill(strings.t("cond.away"), [strings.t("away.why." + aw.why)]), warn: false })
+    else if ((aw.savedToday || 0) > 0)
+      out.push({ icon: factorIcons.away, text: fill(strings.t("cond.awaySaved"), [dur(aw.savedToday)]), warn: false })
+    if (!napState.smart) return out
     var p = napState.power || {}
     if (p.onBattery) {
       let low = p.percent >= 0 && p.percent <= 20
@@ -276,6 +301,19 @@ Panel {
     else if (t.kind === "smart") command(["set", "smart", napState.smart ? "false" : "true"])
     else if (t.kind === "keep") toggleKeep(t.key)
     else if (t.kind === "forget") command(["forget", "all"])
+    else if (t.kind === "away") command(["set", "away", awayOn ? "false" : "true"])
+    else if (t.kind === "terminals") command(["set", "smartTerminals", napState.smartTerminals === false ? "true" : "false"])
+    else if (t.kind === "messengers") command(["set", "messengerTier", napState.messengerTier === false ? "true" : "false"])
+    else if (t.kind === "reclaim") command(["set", "reclaim", reclaimOn ? "off" : "pressure"])
+  }
+
+  readonly property bool awayOn: !(napState.away && napState.away.enabled === false)
+  readonly property bool reclaimOn: !(napState.memory && napState.memory.reclaim === "off")
+
+  function nudgeAway(dx) {
+    var current = (napState.away && napState.away.afterSeconds) || 60
+    var next = Model.nudgeAway(current, dx)
+    if (next !== current) command(["set", "awayAfterSeconds", String(next)])
   }
 
   function toggleKeep(key) {
@@ -329,7 +367,16 @@ Panel {
     var out = []
     for (let i = 0; i < app.workspaces.length && i < 3; i++) {
       let w = app.workspaces[i]
-      out.push(/^[0-9]+$/.test(w) ? fmt(Number(w)) : w.replace(/^special:/, ""))
+      if (/^[0-9]+$/.test(w)) { out.push(fmt(Number(w))); continue }
+      let special = /^special:(.+)$/.exec(w)
+      if (special) {
+        // qconsole -> Console, scratchpad -> Scratchpad, in the panel's language.
+        let key = "ws." + special[1]
+        let label = app.workspaceLabels && app.workspaceLabels[i] ? app.workspaceLabels[i] : special[1]
+        out.push(strings.t(key, label))
+        continue
+      }
+      out.push(w)
     }
     return out.join(", ") + (app.workspaces.length > 3 ? "…" : "")
   }
@@ -435,6 +482,7 @@ Panel {
 
       onMoveRequested: function(dx, dy) {
         if (dx !== 0 && root.cursorOn("slider")) { root.nudgeSlider(dx); return }
+        if (dx !== 0 && root.cursorOn("awaySlider")) { root.nudgeAway(LayoutMirroring.enabled ? -dx : dx); return }
         if (dx !== 0) { root.setTab(Model.nextTab(root.tab, LayoutMirroring.enabled ? -dx : dx)); return }
         if (!root.cursorActive) { root.cursorActive = true; root.cursor = dy > 0 ? 0 : root.targets.length - 1; return }
         root.moveCursor(dy)
@@ -948,6 +996,62 @@ Panel {
                 }
               }
 
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+                readonly property real tileWidth: (width - spacing * 2) / 3
+                readonly property var energyState: root.napState.energy || {}
+
+                StatTile {
+                  width: parent.tileWidth
+                  // md-lock
+                  icon: "\u{F033E}"
+                  value: root.dur((root.napState.away && root.napState.away.savedToday) || 0)
+                  caption: strings.t("stat.away")
+                  highlight: ((root.napState.away && root.napState.away.savedToday) || 0) > 0
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                }
+                StatTile {
+                  width: parent.tileWidth
+                  // md-memory
+                  icon: "\u{F035B}"
+                  value: root.bytes((root.napState.memory && root.napState.memory.freedToday) || 0)
+                  caption: strings.t("stat.ram")
+                  highlight: ((root.napState.memory && root.napState.memory.freedToday) || 0) > 0
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                }
+                StatTile {
+                  width: parent.tileWidth
+                  // md-battery_heart_variant, or md-lightning_bolt on a desktop
+                  icon: (parent.energyState.batteryDrawW || 0) > 0 ? "\u{F0079}" : "\u{F140B}"
+                  // Battery minutes once a battery draw is known, energy otherwise.
+                  value: (parent.energyState.batteryDrawW || 0) > 0
+                    ? root.fill(strings.t("battery.minutes"), [root.fmt(Math.round(parent.energyState.batteryMinutesToday || 0))])
+                    : root.fill(strings.t("energy.wh"), [root.fmt(Math.round((parent.energyState.todayWh || 0) * 10) / 10)])
+                  caption: (parent.energyState.batteryDrawW || 0) > 0 ? strings.t("stat.battery") : strings.t("stat.energy")
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                }
+              }
+
+              Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                // Always says it is an estimate, and from what.
+                text: root.fill(strings.t("energy.source." + ((root.napState.energy && root.napState.energy.source) || "typical")),
+                                [root.fmt(Math.round(((root.napState.energy && root.napState.energy.wattsPerCore) || 3) * 10) / 10)])
+                color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.5)
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+
               Column {
                 width: parent.width
                 spacing: Style.space(6)
@@ -1124,6 +1228,137 @@ Panel {
                     value: Math.min(60, root.napState.napAfterMinutes || 5)
                     onReleased: function(v) { root.command(["set", "napAfterMinutes", String(Math.round(v))]) }
                   }
+                }
+              }
+
+              Column {
+                width: parent.width
+                spacing: Style.space(6)
+
+                PanelSectionHeader {
+                  text: strings.t("section.smarter")
+                  foreground: root.fg
+                  fontFamily: root.fontFamily
+                }
+
+                Toggle {
+                  width: parent.width
+                  label: strings.t("away.label")
+                  description: root.fill(strings.t("away.description"), [root.secondsText((root.napState.away && root.napState.away.idleSeconds) || 120)])
+                  checked: root.awayOn
+                  hasCursor: root.cursorOn("away")
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  titleSize: Style.font.body
+                  onHovered: function(h) { if (h) root.hoverTarget("away") }
+                  onClicked: root.command(["set", "away", root.awayOn ? "false" : "true"])
+                }
+
+                CursorSurface {
+                  id: awaySurface
+                  width: parent.width
+                  visible: root.awayOn
+                  opacity: root.awayOn ? 1 : 0
+                  Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+                  implicitHeight: awayColumn.implicitHeight + Style.space(12)
+                  hasCursor: root.cursorOn("awaySlider")
+                  foreground: root.fg
+                  accent: root.accent
+
+                  Column {
+                    id: awayColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: Style.space(8)
+                    anchors.rightMargin: Style.space(8)
+                    spacing: Style.space(6)
+
+                    Item {
+                      width: parent.width
+                      implicitHeight: awayLabel.implicitHeight
+
+                      Text {
+                        id: awayLabel
+                        anchors.left: parent.left
+                        textFormat: Text.PlainText
+                        text: strings.t("away.slider")
+                        color: root.fg
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.body
+                      }
+
+                      Text {
+                        anchors.right: parent.right
+                        textFormat: Text.PlainText
+                        text: root.secondsText(Model.AWAY_STEPS[Math.max(0, Math.min(Model.AWAY_STEPS.length - 1, Math.round(awaySlider.liveValue)))])
+                        color: root.accent
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+                    }
+
+                    PanelSlider {
+                      id: awaySlider
+                      width: parent.width
+                      bar: root.bar
+                      minimum: 0
+                      maximum: Model.AWAY_STEPS.length - 1
+                      step: 1
+                      integer: true
+                      value: Math.max(0, Model.AWAY_STEPS.indexOf(Model.nudgeAway((root.napState.away && root.napState.away.afterSeconds) || 60, 0)))
+                      onReleased: function(v) {
+                        var secs = Model.AWAY_STEPS[Math.max(0, Math.min(Model.AWAY_STEPS.length - 1, Math.round(v)))]
+                        root.command(["set", "awayAfterSeconds", String(secs)])
+                      }
+                    }
+                  }
+                }
+
+                Toggle {
+                  width: parent.width
+                  label: strings.t("terminals.label")
+                  description: strings.t("terminals.description")
+                  checked: root.napState.smartTerminals !== false
+                  hasCursor: root.cursorOn("terminals")
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  titleSize: Style.font.body
+                  onHovered: function(h) { if (h) root.hoverTarget("terminals") }
+                  onClicked: root.command(["set", "smartTerminals", root.napState.smartTerminals === false ? "true" : "false"])
+                }
+
+                Toggle {
+                  width: parent.width
+                  label: strings.t("messengers.label")
+                  description: strings.t("messengers.description")
+                  checked: root.napState.messengerTier !== false
+                  hasCursor: root.cursorOn("messengers")
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  titleSize: Style.font.body
+                  onHovered: function(h) { if (h) root.hoverTarget("messengers") }
+                  onClicked: root.command(["set", "messengerTier", root.napState.messengerTier === false ? "true" : "false"])
+                }
+
+                Toggle {
+                  width: parent.width
+                  label: strings.t("reclaim.label")
+                  description: root.napState.memory && root.napState.memory.supported === false
+                    ? strings.t("reclaim.unsupported")
+                    : root.fill(strings.t("reclaim.description"), [root.minutesText(30)])
+                  checked: root.reclaimOn
+                  hasCursor: root.cursorOn("reclaim")
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  titleSize: Style.font.body
+                  onHovered: function(h) { if (h) root.hoverTarget("reclaim") }
+                  onClicked: root.command(["set", "reclaim", root.reclaimOn ? "off" : "pressure"])
                 }
               }
 

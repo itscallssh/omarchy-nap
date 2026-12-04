@@ -1,5 +1,74 @@
 # Changelog
 
+## 1.5.0
+
+### Away mode
+
+- While the screen is **locked**, the **screensaver** is up or the **display is off**, every app naps after `awayAfterSeconds` (60), the ones on screen included, and what is on screen wakes the moment you unlock.
+- After `awayIdleSeconds` (120) without input, with the screen still lit, the apps **off screen** nap after the same short wait. The app on screen stays awake, because someone may be reading it: a lit, unlocked screen is never assumed unwatched.
+- Every keep-awake reason still holds while you're away: audio, calls, screen shares, downloads, servers, the clipboard, agents.
+- The signals need no root and no change to your config:
+  - **Lock**: Hyprland's `solitaryBlockedBy` shows `LOCK` for an ext-session-lock, which is what Omarchy's shell lock and `hyprlock` both are (the same field `omarchy-hyprland-session-locked` reads). On a Hyprland without the field, a running `hyprlock` counts.
+  - **Screensaver**: the `org.omarchy.screensaver` layer surface (the check `omarchy-debug-idle` uses), or the older Alacritty `Screensaver` window.
+  - **Display off**: `dpmsStatus` false on every enabled monitor.
+  - **Idle**: `ext-idle-notify-v1`, spoken directly over the Wayland socket by a small standard-library client (`bin/away.py`). It's the protocol `hypridle` and the Omarchy shell's `IdleMonitor` use, so no hypridle hook and no edit to `hypridle.conf` or `shell.json` is needed. `get_idle_notification` respects idle inhibitors, so a video that keeps the screen on keeps you present. Tested against a fake compositor, and against real wlroots (sway 1.10 headless).
+  - Why not a hypridle `on-timeout` hook: current Omarchy no longer runs hypridle (the shell owns idle), and a hook would mean editing the user's config.
+- While the screen is covered Nap polls Hyprland ten times a second once someone is typing (twice a second while nobody is), so unlocking wakes the screen's apps at once. Measured from unlock to thawed: 243 ms with the 0.25 s fallback the test environment uses.
+- Never frozen, whatever the lists say: the screensaver (its window class and processes), and **1Password**, which `omarchy-system-lock` locks with `1password --lock` as the screen locks.
+- Naps caused only by your absence teach smart mode nothing.
+- The panel shows "Saved X while you were away" on the Apps tab and a **While away** tile in Insights. `nap status` says when you're away.
+
+### Terminals and editors nap when they're truly idle
+
+- Terminals and editors left the default keep-awake list. A new rule (`smartTerminals`, on) naps one only when nothing in its unit is working. It reads `/proc` for every process in the unit:
+  - an **AI agent** anywhere: `claude`, `codex`, `opencode`, `aider`, `gemini`, `crush`, `omarchy-agent` and the other agents `omarchy-agent` launches, matched by comm or by the script an interpreter runs (`node /usr/bin/gemini`);
+  - a **foreground job** (`tpgid == pgrp`) that isn't a shell, an editor or a key-driven TUI, plus `tail -f` and `less +F`;
+  - a **known worker** (`cargo`, `make`, `ninja`, `npm`/`pnpm`/`bun`, `node`, `python`, `go`, `gcc`, `docker`, `ssh`, ...) started from a shell, in the foreground or the background. One started by an editor (a language server) doesn't count, though its CPU does;
+  - a **listening TCP socket** (a dev server);
+  - a **multiplexer server** another terminal is attached to;
+  - **CPU** over `terminalCpuPercent` (2%), from the unit's `cpu.stat`, or **output** (`wchar`), in the last `terminalQuietSeconds` (60).
+- The hidden Quake console (`special:qconsole`) is covered: an agent running there keeps working.
+- Classes come from Omarchy's own terminal tags (`default/hypr/apps/terminals.lua`: Alacritty, kitty, Ghostty, foot, WezTerm, `org.omarchy.*`, `TUI.*`) and the usual editors. `nap set smartTerminals false` keeps them all awake as before.
+- **Migration**, once (`configVersion` 2): if a config still holds the whole old default keep-awake list, possibly with additions, its 19 terminal and editor entries leave it, and the additions stay. A list the user cut down is theirs and isn't touched; `nap doctor` names the terminals it still holds. The old file is kept as `config.json.pre-1.5`.
+
+### Messengers doze
+
+- Telegram, Discord, Slack, Signal, WhatsApp, Element, Teams and the others, Omarchy's web apps included (`chrome-web.whatsapp.com__-Default`, `chrome-discord.com__channels_@me-Default`, any Chromium, Brave, Chrome or Edge `--app` class), **doze** instead of napping: frozen, but thawed for 200 ms every second.
+- A breath in which the app keeps busy is stretched in 250 ms steps from a 2 s bucket that refills at 0.1 s a second. A burst (decrypting a message, showing the notification, starting a ring) finishes at once, and an app that is busy all the time stays held down (under 30% duty).
+- A busy breath asks for an evaluation, and Nap now follows `pactl subscribe`, so a new audio stream (a call) holds its app awake within a second instead of at the next five-second check. That helps every app, not only messengers.
+- **Why a freeze and not a `cpu.max` cap.** A hidden chat client typically uses less than 1-3% of a core in short wakeups. A cap low enough to save anything (say 1-2%) is above what it already uses, so it saves next to nothing. It also throttles exactly the bursts that matter: with a 2% cap, 100 ms of work to show a notification takes about 5 s. The kernel also limits `cpu.max.burst` to the quota, so bursting can't make up for that. A freeze removes the idle wakeups altogether, and the one-second breath bounds how late a message can be. It needs no cpu controller delegation either. Measured (below): dozing keeps the worst message round trip at 1.0 s, against 2.5 s on a plain nap, while a timer-heavy app still saves 83%.
+- `messengerTier` and `messengers` are configurable; `nap set messengerTier false` makes them nap like everything else.
+
+### Memory and battery
+
+- **Memory**: apps asleep for `reclaimAfterMinutes` (30) hand memory back through `memory.reclaim` (Linux 5.19+), written through the same inode-bound handle as every freeze, so a recreated unit is never touched. Each step takes at most a tenth of what the app holds, or 256 MiB, once every ten minutes per app, and never goes below half of what the app held when the nap began (or 64 MiB). In the default `"pressure"` mode this happens only while memory runs short (MemAvailable under 15%, or PSI memory `some` avg10 over 10%). `"always"` and `"off"` are the other modes. Where it's unsupported, Nap notices once and stops asking. Insights shows **RAM handed back**. Verified on a real frozen cgroup: asked for 32 MiB of 64 MiB of page cache, the kernel freed 32 MiB.
+- **Energy**: CPU time saved becomes energy at the measured cost of a busy core, fitted from the RAPL package counter when readable (it is root-only on many kernels) or the battery's draw while discharging, against `/proc/stat`. Until then Nap uses a typical laptop figure of 3 W. Energy saved while on battery, over the measured draw, gives **battery minutes saved**. Insights always says it's an estimate and which source it came from.
+
+### Special workspaces (from the PR #1 review)
+
+- Special workspaces with no id (Hyprland 0.57) and with a negative one (older) sort after every numbered workspace, so copies numbered 1, 2 stay put.
+- They read **Console** and **Scratchpad** in the panel (in Persian too) and in `nap status`.
+- Selectors `@qconsole`, `@console`, `@special:qconsole` and `@scratchpad` work.
+- `nap go` to an app on a hidden special workspace focuses it, and if that doesn't show the workspace, toggles it the way Omarchy's bindings do (`hl.dsp.workspace.toggle_special`, then `togglespecialworkspace`) and focuses again. Only a plain workspace name is ever dispatched.
+- Tests for the old format (negative id with name) and for a hidden special workspace reported as `{id: 0, name: ""}`.
+
+### Hardening found by the new fuzz tests
+
+- A workspace, monitor or client that isn't a JSON object, or has a non-scalar id or name, no longer crashes the refresh.
+- Unknown config keys are kept, but made JSON-safe (no NaN or infinity), so a broken hand edit can't break later writes.
+
+### Tests
+
+- 167 Python tests and 17 panel-model tests, all passing, the real-kernel ones included (`NAP_TEST_CGROUP=1`):
+  - `test_away`: lock, screensaver, display off and idle on both lock and screensaver styles; the state machine; the Wayland wire format; the client against a fake compositor and against real sway.
+  - `test_terminals`: process tables for every rule, and the migration.
+  - `test_messenger`: Omarchy's real web-app classes, produced by `omarchy-webapp-window-class`; the doze schedule, stretch and bucket; ANR bounds; recreated units.
+  - `test_memory_energy`: the reclaim policy, real `memory.reclaim`, RAPL with counter wrap, battery draw, the fit.
+  - `test_special`: the special-workspace work above.
+  - `test_fuzz`: seeded fuzzing of config, malformed Hyprland JSON, process tables and the Wayland wire, plus random walks through whole sessions that check after every step: nothing on screen or playing audio is frozen, everything frozen is recorded first, 1Password and the screensaver never are, every write hits the instance it meant, and stopping thaws everything. Passes at 400 seeds.
+  - `test_real15`: on the real freezer, the lock naps the app on screen and unlock wakes it within 0.5 s; a dozing messenger answers within 1.5 s (measured worst 994 ms); and six `kill -9`s of a live napd at random moments, mid-breath included, each leave nothing frozen after `--thaw-recorded`, as does the next napd's startup recovery.
+- `tests/bench/bench.py`: the benchmark, with results in the README.
+
 ## 1.4.10
 
 - The CLI strips control characters from app names, titles and reasons and bounds their length in `nap status` and `nap proof`.

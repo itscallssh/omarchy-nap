@@ -26,17 +26,26 @@
 
 - [x] Keep VPNs, proxies and local servers other apps use awake (1.4.0)
 - [ ] Manual per-app wait times ("Discord after 2 minutes, Chromium after 15"), on top of the learned ones
-- [ ] Recognize a running build or test in an editor's terminal by its CPU pattern, so editors can leave the default keep-awake list
+- [x] Recognize a running build, job, server or agent in a terminal or editor, so they leave the default keep-awake list (1.5.0)
 - [ ] Hold an app awake while it shows a notification you haven't read
 - [ ] Gamescope and Steam game detection, so games never nap even when they're windowed
 - [ ] Keep awake while a file in the app is uploading (outgoing traffic, not only downloads)
 
-## 1.5: battery and power
+## 1.5: away, terminals, messengers, memory: shipped
 
-- [ ] Estimated battery minutes saved, from RAPL package power where available
+- [x] Away mode: nap everything while the screen is locked, under the screensaver or dark, and what's off screen while you're idle (ext-idle-notify-v1), waking at once on unlock
+- [x] Smart nap for terminals and editors, the hidden Quake console included, with a one-time migration of the old keep-awake list
+- [x] Messengers doze: a breath every second, stretched for bursts, so messages and calls arrive on time
+- [x] Hand memory back from long naps under pressure (`memory.reclaim`), with RAM freed in Insights
+- [x] Special workspaces named Console and Scratchpad, `@qconsole` selectors, and `nap go` that opens a hidden one
+- [x] A benchmark harness and seeded fuzz and state-machine tests
+
+## Later: battery and power
+
+- [x] Estimated battery minutes saved, from RAPL package power where available, otherwise the battery's measured draw (1.5.0)
 - [ ] A "deep nap" mode on battery: longer breaths for apps that have been asleep for an hour
 
-## 1.5: more of the panel
+## Later: more of the panel
 
 - [ ] Weekly view in the chart
 - [ ] Hover a row to see its windows and their workspaces
@@ -46,9 +55,9 @@
 
 ## 1.6: reach
 
-- [ ] Memory pressure mode: apps that have napped for a long time are the first to hand back cache under pressure (`memory.reclaim`)
-- [ ] Optional per-app CPU cap instead of a full freeze, for apps that must keep ticking
-- [ ] Integration with Omarchy's Agents panel, so AI agents running in a terminal can opt in
+- [x] Memory pressure mode: apps that have napped for a long time are the first to hand back cache under pressure (`memory.reclaim`) (1.5.0)
+- [ ] Optional per-app CPU cap instead of a full freeze, for apps that must keep ticking. (Messengers got the doze tier instead, which saved more in measurements; see the 1.5.0 changelog. A cap may still suit other apps.)
+- [x] AI agents running in a terminal or the Quake console are recognized and kept awake on their own, no opt-in needed (1.5.0)
 
 ## Never
 
