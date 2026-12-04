@@ -2,7 +2,7 @@
 
 **App Nap for Omarchy.** Apps you haven't looked at in a while go to sleep and use no CPU at all. They wake the moment you look at them again.
 
-![Nap's panel](preview.png)
+![Nap: off-screen apps sleep. One busy tab off screen: -36% power, -88% background CPU](preview.png)
 
 Chromium on workspace 3, Discord on 5 and Obsidian on 4 all keep burning CPU while you work on workspace 1. They run timers, animations and trackers that nobody is watching. macOS has stopped this for years with App Nap. Nap brings the same thing to Omarchy, and you can see it working in the bar.
 
