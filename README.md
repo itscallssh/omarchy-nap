@@ -6,6 +6,20 @@
 
 Chromium on workspace 3, Discord on 5 and Obsidian on 4 all keep burning CPU while you work on workspace 1. They run timers, animations and trackers that nobody is watching. macOS has stopped this for years with App Nap. Nap brings the same thing to Omarchy, and you can see it working in the bar.
 
+## Real numbers
+
+One Chromium tab spinning a busy loop, parked on workspace 3, on a real laptop running on battery. Five minutes with Nap off, five minutes with Nap on, hands off the keyboard.
+
+![Nap benchmark: 29.11 W to 18.63 W, apps CPU 101.8% to 12.3%](images/benchmark.webp)
+
+| | Nap off | Nap on | |
+|---|---:|---:|---:|
+| Power draw | 29.11 W | 18.63 W | **−36%** |
+| Background apps CPU | 101.8% | 12.3% | **−88%** |
+
+That is a third of the laptop's power going to a tab nobody was looking at. Nap froze it, and the tab was back, exactly where it was, the moment the workspace came on screen. The CPU that is left is Nap's short breaths (so apps never look frozen to the system) and the apps that stayed awake on purpose.
+
+
 ## What it does
 
 - **Puts apps to sleep.** An app naps once every one of its windows has been off screen for 5 minutes (you can change this from 1 to 60). Nap uses the kernel's cgroup v2 freezer, so a napping app uses no CPU and causes no wakeups. Its memory and its windows stay exactly where they were.
