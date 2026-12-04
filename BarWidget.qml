@@ -106,6 +106,7 @@ Panel {
   function subtitleFor(app) {
     if (!app) return ""
     if (app.status === "napping" && app.tier === "doze") return fill(strings.t("row.dozing"), [dur(nowSec - app.nappedSince)])
+    if (app.status === "napping" && !app.confirmed) return fill(strings.t("row.unconfirmed"), [dur(nowSec - app.nappedSince)])
     if (app.status === "napping") return fill(strings.t("row.napping"), [dur(nowSec - app.nappedSince)])
     if (app.status === "waiting") {
       let wait = app.waitSeconds > 0 ? app.waitSeconds : (napState.napAfterMinutes || 5) * 60

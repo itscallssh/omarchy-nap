@@ -25,7 +25,7 @@ var REASONS = {
   downloads: true, clipboard: true, serving: true, woken: true, protected: true, empty: true,
   error: true, paused: true, off: true,
   // Terminals and editors (bin/terminals.py)
-  terminal: true, agent: true, job: true, build: true, busy: true, shared: true
+  terminal: true, agent: true, job: true, build: true, busy: true, shared: true, split: true
 }
 
 var AWAY_WHY = { locked: true, screensaver: true, displayOff: true, idle: true }
@@ -91,6 +91,8 @@ function parseState(raw) {
       terminal: a.terminal === true,
       holder: cleanText(a.holder, 40),
       neverBy: cleanText(a.neverBy, 40),
+      confirmed: a.confirmed !== false,
+      shared: cleanText(a.shared, 60),
       awayNap: a.awayNap === true,
       reclaimed: clampInt(a.reclaimed, 0, 1e13, 0),
       workspaceLabels: labels

@@ -38,7 +38,7 @@ import away  # noqa: E402
 import energy  # noqa: E402
 import terminals  # noqa: E402
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
@@ -244,6 +244,13 @@ PROTECTED_COMMS = {
 }
 
 UNIT_RE = re.compile(r"^app-.+\.(scope|service)$")
+# Any unit of the user's app.slice. Helper units only: a browser that moved its
+# own main process into app-org.chromium.Chromium-PID.scope leaves its zygote and
+# renderers in the unit it started from (omarchy-browser-prewarm.service).
+ANY_UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]+\.(scope|service)$")
+OWN_UNITS = ("omarchy-nap.service",)
+# The process that hands a new window to a running Chromium (omarchy-cmd-browser-handoff).
+HANDOFF_COMMS = ("socat",)
 TICK = 0.5
 EVAL_EVERY = 5.0
 
@@ -422,7 +429,7 @@ class Cgroups:
 
     def cgroup_of(self, pid):
         try:
-            with open("/proc/%d/cgroup" % int(pid), "r") as fh:
+            with open(os.path.join(PROC_ROOT, "%d" % int(pid), "cgroup"), "r") as fh:
                 for line in fh:
                     if line.startswith("0::"):
                         return line[3:].strip()
@@ -431,7 +438,7 @@ class Cgroups:
         return None
 
     @staticmethod
-    def unit_path(cg):
+    def unit_path(cg, helpers=False):
         """The app unit's cgroup for a process cgroup, or None when it isn't
         in an app unit of the user's own manager. uwsm nests its units in
         app-graphical.slice, so slices under app.slice are walked through."""
@@ -449,7 +456,8 @@ class Cgroups:
         j = i + 1
         while j < len(parts) and parts[j].startswith("app") and parts[j].endswith(".slice"):
             j += 1
-        if j < len(parts) and UNIT_RE.match(parts[j]):
+        if j < len(parts) and (UNIT_RE.match(parts[j]) or
+                               (helpers and ANY_UNIT_RE.match(parts[j]) and parts[j] not in OWN_UNITS)):
             return "/".join(parts[: j + 1])
         return None
 
@@ -703,6 +711,95 @@ class Cgroups:
             return result
         finally:
             os.close(fd)
+
+
+PROC_ROOT = os.environ.get("NAP_PROC", "/proc")
+
+
+def children_map():
+    """{ppid: [pid, ...]} for every process, read once per pass."""
+    kids = {}
+    try:
+        names = os.listdir(PROC_ROOT)
+    except OSError:
+        return kids
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(PROC_ROOT, name, "stat")) as fh:
+                stat = fh.read()
+            ppid = int(stat[stat.rindex(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(ppid, []).append(int(name))
+    return kids
+
+
+def descendants(roots, kids, limit=4096):
+    out, todo = set(), list(roots)
+    while todo and len(out) < limit:
+        pid = todo.pop()
+        if pid in out:
+            continue
+        out.add(pid)
+        todo.extend(kids.get(pid, ()))
+    return out
+
+
+def exe_of(pid):
+    try:
+        return os.readlink(os.path.join(PROC_ROOT, str(pid), "exe"))
+    except OSError:
+        return ""
+
+
+def exe_dir(pid):
+    return os.path.dirname(exe_of(pid))
+
+
+# Directories every program shares: a program there is matched by its own path.
+SHARED_BIN_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin")
+
+
+def same_program(exes, pid):
+    """Whether pid runs one of the programs in `exes`, or ships with one: a
+    browser's crash handler sits beside the browser in its own directory."""
+    exe = exe_of(pid)
+    if not exe:
+        return False
+    if exe in exes:
+        return True
+    d = os.path.dirname(exe)
+    return d not in SHARED_BIN_DIRS and any(os.path.dirname(e) == d for e in exes)
+
+
+def singleton_owner(cmdline):
+    """The pid of the browser a handoff talks to: Chromium's SingletonLock,
+    beside the socket, links to "<host>-<pid>"."""
+    m = re.search(r"UNIX-CONNECT:(\S*SingletonSocket)", cmdline)
+    if not m:
+        return None
+    try:
+        target = os.readlink(os.path.join(os.path.dirname(m.group(1)), "SingletonLock"))
+        return int(target.rsplit("-", 1)[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def singleton_app(exes):
+    """Chromium and Electron apps answer a second launch over a socket, so a
+    frozen one makes the launch wait. They ship chrome_crashpad_handler."""
+    return any(os.path.dirname(e) not in SHARED_BIN_DIRS and
+               os.path.exists(os.path.join(os.path.dirname(e), "chrome_crashpad_handler")) for e in exes)
+
+
+def cmdline_of(pid):
+    try:
+        with open(os.path.join(PROC_ROOT, str(pid), "cmdline"), "rb") as fh:
+            return fh.read(4096).replace(b"\0", b" ").decode("utf-8", "replace")
+    except OSError:
+        return ""
 
 
 def comm_of(pid):
@@ -1066,7 +1163,7 @@ class Record:
             if not line:
                 continue
             cg, tab, rest = line.partition("\t")
-            if cg and Cgroups.unit_path(cg) == cg:
+            if cg and Cgroups.unit_path(cg, helpers=True) == cg:
                 if rest.isdigit():
                     rec.bound[cg] = int(rest)
                     continue
@@ -1218,6 +1315,9 @@ class App:
         self.windows = 0
         self.workspaces = []
         self.window_pids = set()
+        self.extra = {}          # helper cgroups holding this app's own processes: {cg: ident}
+        self.shared = ""         # a helper unit that also holds other programs: never napped
+        self.unconfirmed = 0     # ticks the kernel hasn't confirmed the freeze
         self.wins = []           # [{address, ws, wsId, title, visible}] per window
         self.visible = False
         self.hidden_since = None
@@ -1294,6 +1394,7 @@ class Napd:
         self.next_breath = 0.0
         self.awake_set = set()
         self.my_pid = os.getpid()
+        self.known_pids = None   # pids seen by watch_launches, to look only at new ones
         # Every cgroup we asked to freeze and have not seen thawed, by ident.
         # It is written to the recovery record before each freeze.
         self.frozen_by_us = {}
@@ -1428,10 +1529,139 @@ class Napd:
 
     # ---------------- freezing
 
+    def find_helpers(self, app, roots, kids, primaries):
+        """The other cgroups that run this app's own processes. Chromium moves
+        its main process into a scope of its own but leaves its zygote and
+        renderers where it started, so freezing only the window's unit would
+        leave the tabs running. A helper unit counts only when everything in
+        it is this app's: its process tree, or the same program (a crash
+        handler that was reparented). Anything else marks the app shared, and
+        a shared app is never napped rather than napped halfway."""
+        tree = descendants(roots, kids)
+        home = {exe_of(p) for p in roots} - {""}
+        found, shared = {}, ""
+        for pid in tree:
+            cg = Cgroups.unit_path(self.cg.cgroup_of(pid), helpers=True)
+            if not cg or cg == app.cg or cg in found:
+                continue
+            if cg in primaries:
+                shared = cg.rsplit("/", 1)[-1]
+                continue
+            ok = True
+            for other in self.cg.pids(cg):
+                if other in tree or other == self.my_pid:
+                    ok = ok and other != self.my_pid
+                    continue
+                if not home or not same_program(home, other):
+                    ok = False
+                    break
+            ident = self.cg.ident(cg)
+            if ok and ident is not None:
+                found[cg] = ident
+            else:
+                shared = cg.rsplit("/", 1)[-1]
+        if app.napping and (set(found) != set(app.extra) or shared):
+            # Its processes moved: wake it and let it nap again as it is now.
+            self.thaw(app, "helpers changed")
+        app.extra = found
+        app.shared = shared[:120]
+
+    LAUNCH_HOLD = 20.0
+
+    def watch_launches(self):
+        """A napping browser can't take a new window: the launcher's handoff
+        (socat to its SingletonSocket) or a second copy of the browser waits
+        on it. Any new process of that kind wakes the app at once, so the
+        handoff answers well inside its 2 s timeout."""
+        with self.lock:
+            napping = [a for a in self.apps.values() if a.napping]
+        try:
+            pids = {int(n) for n in os.listdir(PROC_ROOT) if n.isdigit()}
+        except OSError:
+            return
+        fresh = pids - self.known_pids if self.known_pids is not None else set()
+        self.known_pids = pids
+        if not napping or not fresh:
+            return
+        handoff, targets = False, set()
+        for p in fresh:
+            if comm_of(p) not in HANDOFF_COMMS:
+                continue
+            line = cmdline_of(p)
+            if "SingletonSocket" not in line:
+                continue
+            handoff = True
+            owner = singleton_owner(line)
+            if owner:
+                targets.add(owner)
+        now = self.clock()
+        with self.lock:
+            for app in napping:
+                if not app.napping:
+                    continue
+                group = set(self.group_pids(app))
+                home = {exe_of(p) for p in app.window_pids} - {""}
+                if not home or not singleton_app(home):
+                    continue
+                twin = any(p not in group and exe_of(p) in home for p in fresh)
+                if handoff and targets:
+                    handoff_here = bool(targets & app.window_pids)
+                else:
+                    handoff_here = handoff
+                if handoff_here or twin:
+                    self.thaw(app, "launch")
+                    app.woken_until = now + self.LAUNCH_HOLD
+                    self.force_eval = True
+                    self.dirty.set()
+
+    def verify_naps(self):
+        """The kernel's word, not ours: a nap counts only once every cgroup
+        of the app reports frozen."""
+        with self.lock:
+            for app in self.apps.values():
+                if not app.napping or app.doze_open:
+                    app.unconfirmed = 0
+                    continue
+                if self.group_frozen(app):
+                    app.unconfirmed = 0
+                else:
+                    app.unconfirmed += 1
+                    if app.unconfirmed == 3:
+                        log("freeze not confirmed for", app.name, app.unit)
+
+    def group(self, app):
+        return [(app.cg, app.ident)] + sorted(app.extra.items())
+
+    def group_pids(self, app):
+        out = []
+        for cg, _ in self.group(app):
+            out.extend(self.cg.pids(cg))
+        return out
+
+    def group_cpu(self, app):
+        total, any_ = 0, False
+        for cg, _ in self.group(app):
+            v = self.cg.cpu_usec(cg)
+            if v is not None:
+                total += v
+                any_ = True
+        return total if any_ else None
+
+    def set_group(self, app, frozen):
+        ok = True
+        for cg, ident in self.group(app):
+            ok = self.cg.set_frozen(cg, frozen, ident) and ok
+        return ok
+
+    def group_frozen(self, app):
+        return all(self.cg.frozen(cg) for cg, _ in self.group(app))
+
     def unit_is_safe(self, app):
         if any(class_matches(c, PROTECTED_CLASSES) for c in app.classes):
             return False, "protected"
-        pids = self.cg.pids(app.cg)
+        if app.shared:
+            return False, "split"
+        pids = self.group_pids(app)
         if not pids:
             return False, "empty"
         for pid in pids:
@@ -1448,30 +1678,38 @@ class Napd:
         if not ok:
             app.reason = why
             return False
-        ident = self.cg.ident(app.cg)
-        if ident is None or ident != app.ident:
-            app.reason = "error"
-            return False
-        # Write-ahead: the recovery record names the cgroup before it is
-        # frozen, so a crash at any point leaves a way to thaw it.
-        self.frozen_by_us[app.cg] = ident
+        group = self.group(app)
+        for cg, ident in group:
+            if ident is None or self.cg.ident(cg) != ident:
+                app.reason = "error"
+                return False
+        # Write-ahead: the recovery record names every cgroup before any is
+        # frozen, so a crash at any point leaves a way to thaw them all.
+        before = dict(self.frozen_by_us)
+        for cg, ident in group:
+            self.frozen_by_us[cg] = ident
         if not self.record_frozen():
-            del self.frozen_by_us[app.cg]
+            self.frozen_by_us = before
             app.reason = "error"
             return False
-        if not self.cg.set_frozen(app.cg, True, ident):
-            if self.cg.thaw_checked(app.cg, ident):
-                del self.frozen_by_us[app.cg]
-                self.record_frozen()
-            app.reason = "error"
-            return False
+        done = []
+        for cg, ident in group:
+            if not self.cg.set_frozen(cg, True, ident):
+                # All or nothing: half a frozen app is the bug this prevents.
+                # release() keeps the record line of any thaw it can't confirm.
+                for g_cg, g_ident in group:
+                    self.release(g_cg, g_ident)
+                app.reason = "error"
+                return False
+            done.append((cg, ident))
+        app.unconfirmed = 0
         app.napping = True
         app.napped_since = self.clock()
         app.nap_cpu_used = 0.0
         app.tier = "doze" if self.is_messenger(app) else ""
         app.doze_open = False
         app.doze_next = app.napped_since + self.doze_interval() if app.tier else 0.0
-        app.nap_mem = self.cg.memory(app.cg)
+        app.nap_mem = {cg: self.cg.memory(cg) for cg, _ in self.group(app)}
         app.reclaimed = 0
         app.reclaim_at = 0.0
         self.stats["todayNaps"] = int(self.stats.get("todayNaps", 0)) + 1
@@ -1487,7 +1725,8 @@ class Napd:
     def thaw(self, app, why=""):
         if not app.napping:
             return
-        self.release(app.cg, app.ident)
+        for cg, ident in self.group(app):
+            self.release(cg, ident)
         app.napping = False
         app.napped_since = None
         app.doze_open = False
@@ -1512,7 +1751,7 @@ class Napd:
     def retry_thaws(self):
         """Retries thaws that failed, for cgroups no app is napping in."""
         with self.lock:
-            napping = {a.cg for a in self.apps.values() if a.napping}
+            napping = {cg for a in self.apps.values() if a.napping for cg, _ in self.group(a)}
             for cg, ident in list(self.frozen_by_us.items()):
                 if cg not in napping:
                     self.release(cg, ident)
@@ -1545,7 +1784,7 @@ class Napd:
             elif result == Cgroups.UNVERIFIED:
                 unverified.add(path)
         rec.bound = dict(self.frozen_by_us)
-        napping = {a.cg for a in self.apps.values() if a.napping}
+        napping = {cg for a in self.apps.values() if a.napping for cg, _ in self.group(a)}
         report = {"items": [i for i in rec.problems()
                             if not (i["kind"] == "pending" and i["path"] in napping)]}
         if changed and not rec.save():
@@ -1627,6 +1866,7 @@ class Napd:
                                       "special": special[:40],
                                       "title": str(client.get("title") or "")[:200], "visible": on})
 
+        kids = children_map() if seen else {}
         with self.lock:
             for unit, entry in seen.items():
                 app = self.apps.get(unit)
@@ -1646,6 +1886,7 @@ class Napd:
                 app.windows = entry["count"]
                 app.workspaces = entry["ws"]
                 app.window_pids = entry["pids"]
+                self.find_helpers(app, entry["pids"], kids, seen)
                 app.wins = entry["wins"]
                 app.seen = now
                 was_visible = app.visible
@@ -1754,7 +1995,7 @@ class Napd:
         if app.activity is None:
             app.activity = terminals.Activity()
         wchar = sum(r.get("wchar", 0) for p, r in procs.items() if p not in app.window_pids)
-        app.activity.feed(now, self.cg.cpu_usec(app.cg), wchar, self.cfg["terminalCpuPercent"])
+        app.activity.feed(now, self.group_cpu(app), wchar, self.cfg["terminalCpuPercent"])
         if not reason and app.activity.quiet_for(now) < self.cfg["terminalQuietSeconds"] and not app.napping:
             reason = "busy"
         app.holder = reason
@@ -1766,7 +2007,7 @@ class Napd:
         keep = self.cfg["keepAwake"]
         if self.matches(app, self.cfg["neverNap"]):
             return "never"
-        pids = set(self.cg.pids(app.cg))
+        pids = set(self.group_pids(app))
         if self.is_terminal(app):
             if not self.cfg["smartTerminals"]:
                 return "terminal"
@@ -1909,7 +2150,7 @@ class Napd:
         now = self.clock()
         with self.lock:
             for app in self.apps.values():
-                usage = self.cg.cpu_usec(app.cg)
+                usage = self.group_cpu(app)
                 if usage is None:
                     continue
                 if app.cpu_last is not None and app.cpu_last_t is not None and now > app.cpu_last_t:
@@ -1938,13 +2179,13 @@ class Napd:
         if not napping:
             return
         for app in napping:
-            self.cg.set_frozen(app.cg, False, app.ident)
+            self.set_group(app, False)
         self.stop.wait(self.cfg["breatheMs"] * scale / 1000.0)
         with self.lock:
             for app in napping:
                 # Its record entry stays in place for the whole breath.
                 if app.napping and self.apps.get(app.cg) is app:
-                    self.cg.set_frozen(app.cg, True, app.ident)
+                    self.set_group(app, True)
 
     # ---------------- dozing (the messenger tier)
     #
@@ -1985,8 +2226,8 @@ class Napd:
                         app.doze_bucket = min(self.DOZE_MAX_EXTRA,
                                               app.doze_bucket + (now - app.doze_bucket_t) * self.DOZE_REFILL)
                     app.doze_bucket_t = now
-                    app.doze_cpu0 = self.cg.cpu_usec(app.cg)
-                    if self.cg.set_frozen(app.cg, False, app.ident):
+                    app.doze_cpu0 = self.group_cpu(app)
+                    if self.set_group(app, False):
                         app.doze_open = True
                         app.doze_start = now
                         app.doze_close = now + breath
@@ -1994,7 +2235,7 @@ class Napd:
                         app.doze_next = now + self.doze_interval()
                 elif app.doze_open and now >= app.doze_close:
                     used = None
-                    usage = self.cg.cpu_usec(app.cg)
+                    usage = self.group_cpu(app)
                     if usage is not None and app.doze_cpu0 is not None:
                         used = (usage - app.doze_cpu0) / 1e6
                     span = max(1e-3, now - app.doze_start)
@@ -2014,7 +2255,7 @@ class Napd:
                             self.force_eval = True
                             self.dirty.set()
                         # Its record entry stayed in place for the breath.
-                        self.cg.set_frozen(app.cg, True, app.ident)
+                        self.set_group(app, True)
                         app.doze_open = False
                         app.doze_next = now + self.doze_interval()
                 due = app.doze_close if app.doze_open else app.doze_next
@@ -2083,15 +2324,23 @@ class Napd:
                 if not app.napping or self.apps.get(app.cg) is not app:
                     continue
                 app.reclaim_at = now
-                current = self.cg.memory(app.cg)
-                if current is None:
-                    continue
-                floor = max(self.RECLAIM_FLOOR, int((app.nap_mem or current) * 0.5))
-                room = current - floor
-                if room <= 0:
-                    continue
-                step = min(self.RECLAIM_STEP_MAX, max(1 << 20, current // 10), room)
-                freed = self.cg.reclaim_bound(app.cg, app.ident, step)
+                # Every unit of the app: a browser's tabs live in its helper unit.
+                freed = 0
+                start = app.nap_mem if isinstance(app.nap_mem, dict) else {app.cg: app.nap_mem}
+                for cg, ident in self.group(app):
+                    current = self.cg.memory(cg)
+                    if current is None:
+                        continue
+                    floor = max(self.RECLAIM_FLOOR, int((start.get(cg) or current) * 0.5))
+                    room = current - floor
+                    if room <= 0:
+                        continue
+                    step = min(self.RECLAIM_STEP_MAX, max(1 << 20, current // 10), room)
+                    got = self.cg.reclaim_bound(cg, ident, step)
+                    if got == Cgroups.UNSUPPORTED:
+                        freed = got
+                        break
+                    freed += got or 0
             if freed == Cgroups.UNSUPPORTED:
                 if self.reclaim_supported is None:
                     log("memory.reclaim isn't available here; not handing memory back")
@@ -2509,6 +2758,9 @@ class Napd:
                 "backgroundCpu": round((app.bg_rate or 0.0) * 100.0),
                 "never": class_matches(app.name, never) or any(class_matches(c, never) for c in app.classes),
                 "neverBy": self.never_by(app),
+                "confirmed": not (app.napping and app.unconfirmed >= 2),
+                "helpers": [cg.rsplit("/", 1)[-1][:120] for cg in sorted(app.extra)][:6],
+                "shared": app.shared,
                 "waitSeconds": int(round(app_wait)),
                 "factors": list(app.factors)[:6] if status in ("waiting", "napping") else [],
                 "tier": app.tier if app.napping else ("doze" if self.is_messenger(app) else ""),
@@ -2562,7 +2814,7 @@ class Napd:
                 "freedToday": int(self.stats.get("ramFreedToday", 0)),
                 "freedTotal": int(self.stats.get("ramFreedTotal", 0)),
                 "freedNow": int(sum(a.reclaimed for a in self.apps.values() if a.napping)),
-                "napping": int(sum((self.cg.memory(a.cg) or 0) for a in self.apps.values() if a.napping)),
+                "napping": int(sum((self.cg.memory(cg) or 0) for a in self.apps.values() if a.napping for cg, _ in self.group(a))),
             },
             "energy": self.energy_snapshot(),
             "apps": apps[:64],
@@ -2668,10 +2920,12 @@ class Napd:
                     self.last_eval = now
                     self.account_cpu()
                     self.evaluate()
+                    self.verify_naps()
                 if now - self.last_option_read >= 60:
                     self.last_option_read = now
                     self.read_options()
                 self.retry_thaws()
+                self.watch_launches()
                 self.breathe()
                 next_doze = self.doze_tick()
                 if self.idle_watcher is not None:

@@ -196,10 +196,14 @@ def status(as_json):
     for app in state["apps"]:
         if app["status"] == "napping":
             what = "napping for %s" % fmt_duration(now - app.get("nappedSince", now))
+            if app.get("confirmed") is False:
+                what += " (not confirmed by the kernel)"
         elif app["status"] == "waiting":
             what = "naps in %s" % fmt_duration(max(0, app.get("napAt", now) - now))
         elif app["status"] == "held":
             what = "awake: %s" % plain(app.get("reason"), 40)
+            if app.get("reason") == "split" and app.get("shared"):
+                what += " (%s also runs other programs)" % plain(app["shared"], 40)
             if app.get("reason") == "never" and app.get("neverBy"):
                 what += " (%s in this app)" % plain(app.get("neverBy"), 40)
         else:

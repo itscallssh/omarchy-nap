@@ -202,4 +202,15 @@ test("settings targets follow the away switch", () => {
   assert.strictEqual(on.length, off.length + 1)
 })
 
+test("an unconfirmed nap and a split unit survive parsing", () => {
+  const s = M.parseState(JSON.stringify({ running: true, apps: [
+    { name: "chromium", status: "napping", confirmed: false },
+    { name: "brave", status: "napping" },
+    { name: "x", status: "held", reason: "split", shared: "omarchy-browser-prewarm.service" }] }))
+  assert.strictEqual(s.apps[0].confirmed, false)
+  assert.strictEqual(s.apps[1].confirmed, true)
+  assert.strictEqual(s.apps[2].reason, "split")
+  assert.strictEqual(s.apps[2].shared, "omarchy-browser-prewarm.service")
+})
+
 console.log(passed + " model tests passed")

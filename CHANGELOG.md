@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2
+
+- **Browsers split across units now nap whole.** Omarchy keeps the default Chromium running hidden in `omarchy-browser-prewarm.service`; Chromium then moves its main process (the one that owns the windows) into `app-org.chromium.Chromium-PID.scope`, but its zygote and every tab stay behind. Nap froze only the window's unit, so a busy tab kept a core at 100% while `nap status` said "napping". Nap now follows each window's process tree into every unit that runs it and freezes them all together, all or nothing, with each one in the crash-recovery record first.
+- A helper unit counts only when everything in it is the app's own (its process tree, or a program shipped beside it, like `chrome_crashpad_handler`). If it also runs something else, the app stays awake and says why: `awake: split (… also runs other programs)`.
+- **"Napping" is the kernel's word now.** A nap is shown as confirmed only once every unit's `cgroup.events` reports `frozen 1`; otherwise `nap status` adds "(not confirmed by the kernel)" and the log says so.
+- **Opening a new window never waits on a napping browser.** Chromium and Electron apps take a second launch over their singleton socket (Omarchy's handoff gives it 2 s). Nap watches for that handoff, or a second copy of the app starting, and wakes the right app at once, then keeps it up for 20 s while the window opens.
+- Memory hand-back (`memory.reclaim`) and the panel's "napping" memory now cover every unit of an app, so a browser's tabs are included.
+- The panel shows an unconfirmed nap as "Napping · 2m · not confirmed", and the new reason "Its tabs run in a unit with other programs".
+- Real-kernel tests for all three in `tests/test_split.py`.
+
 ## 1.5.1
 
 - An app kept awake because a keep-awake window shares its unit (an image viewer opened from a file manager) now says so: `awake: never (omaview in this app)` in `nap status`, and "Kept awake for omaview inside it" in the panel.
