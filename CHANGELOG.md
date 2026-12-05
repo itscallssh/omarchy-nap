@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.3
+
+- **`nap uninstall` never removes the safety net early.** It stops the service and checks the stop worked, waits until napd is gone, then runs the same recovery as `nap recover`. The unit (and its automatic thaw on every start) is removed only when that recovery proves nothing Nap froze is left frozen. Otherwise nothing is removed and it says what still needs attention.
+- The service's post-stop thaw now fails the unit when a frozen app's thaw is unresolved or unknown, so `systemctl --user status omarchy-nap` shows it instead of a clean stop. The record stays for `nap recover` and the next start.
+- **No freezer decision on a stale view of the desktop.** When a snapshot from Hyprland fails, Nap wakes everything it froze, freezes nothing, and retries every half second until a snapshot works. Nothing is frozen before the first good snapshot either. The panel shows the reason "Awake while Nap can't see your screen".
+- **Hyprland input is bounded.** Replies over 8 MiB and event lines over 64 KiB are treated as broken and dropped. Window and workspace events no longer take a desktop snapshot on the event thread: one refresher turns any burst into one snapshot at a time, at most ten a second.
+- Tests in `tests/test_review5.py`.
+
 ## 1.5.2
 
 - **Browsers split across units now nap whole.** Omarchy keeps the default Chromium running hidden in `omarchy-browser-prewarm.service`; Chromium then moves its main process (the one that owns the windows) into `app-org.chromium.Chromium-PID.scope`, but its zygote and every tab stay behind. Nap froze only the window's unit, so a busy tab kept a core at 100% while `nap status` said "napping". Nap now follows each window's process tree into every unit that runs it and freezes them all together, all or nothing, with each one in the crash-recovery record first.

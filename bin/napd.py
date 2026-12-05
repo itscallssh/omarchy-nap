@@ -38,7 +38,7 @@ import away  # noqa: E402
 import energy  # noqa: E402
 import terminals  # noqa: E402
 
-VERSION = "1.5.2"
+VERSION = "1.5.3"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")
@@ -842,6 +842,13 @@ def uses_camera(pids):
 # Hyprland
 
 
+# Hyprland replies and event lines past these sizes are treated as broken,
+# so one huge reply or a flood can't stall the daemon that does the thawing.
+MAX_REPLY_BYTES = 8 * 1024 * 1024
+MAX_EVENT_LINE = 64 * 1024
+EVENT_REFRESH_GAP = 0.1  # seconds between snapshots an event burst can cause
+
+
 class Hyprland:
     def __init__(self):
         sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
@@ -870,10 +877,14 @@ class Hyprland:
             s.connect(path)
             s.sendall(command.encode())
             chunks = []
+            size = 0
             while True:
                 data = s.recv(65536)
                 if not data:
                     break
+                size += len(data)
+                if size > MAX_REPLY_BYTES:
+                    raise ValueError("reply to %r is larger than %d bytes" % (command, MAX_REPLY_BYTES))
                 chunks.append(data)
             return b"".join(chunks).decode("utf-8", "replace")
         finally:
@@ -904,6 +915,7 @@ class Hyprland:
             try:
                 s.connect(path)
                 buf = b""
+                skipping = False  # inside an over-long line, until its newline
                 while not stop.is_set():
                     ready, _, _ = select.select([s], [], [], 1.0)
                     if not ready:
@@ -914,7 +926,17 @@ class Hyprland:
                     buf += data
                     while b"\n" in buf:
                         line, buf = buf.split(b"\n", 1)
+                        if skipping:
+                            skipping = False
+                            continue
+                        if len(line) > MAX_EVENT_LINE:
+                            continue
                         on_line(line.decode("utf-8", "replace"))
+                    if len(buf) > MAX_EVENT_LINE:
+                        # A line this long is not a real event: drop it and
+                        # whatever follows until its newline.
+                        buf = b""
+                        skipping = True
             except OSError:
                 pass
             finally:
@@ -1383,6 +1405,13 @@ class Napd:
         self.refresh_lock = threading.Lock()
         self.stop = threading.Event()
         self.dirty = threading.Event()
+        # Set by events that change what is on screen; one thread turns any
+        # burst of them into one snapshot at a time, off the event thread.
+        self.event_refresh = threading.Event()
+        # False until a snapshot of the desktop succeeds, and again whenever
+        # one fails: then nothing is frozen and what napped is woken, since
+        # the old map of what is on screen can't be trusted.
+        self.view_ok = False
         self.paused_until = 0.0  # wall clock
         self.anr_threshold = 3
         self.anr_enabled = True
@@ -1674,6 +1703,10 @@ class Napd:
     def freeze(self, app):
         if app.napping:
             return True
+        if not self.view_ok:
+            # What is on screen isn't known right now; never freeze on a guess.
+            app.reason = "unsure"
+            return False
         ok, why = self.unit_is_safe(app)
         if not ok:
             app.reason = why
@@ -1808,7 +1841,29 @@ class Napd:
 
     def refresh_windows(self):
         with self.refresh_lock:
-            return self._refresh_windows()
+            ok = False
+            try:
+                ok = bool(self._refresh_windows())
+            finally:
+                if ok:
+                    self.view_ok = True
+                else:
+                    self.view_lost()
+            return ok
+
+    def view_lost(self):
+        """A snapshot failed: the map of what is on screen is stale. Wake
+        everything Nap froze and freeze nothing until a snapshot works."""
+        first = self.view_ok
+        self.view_ok = False
+        self.force_eval = True
+        with self.lock:
+            for app in list(self.apps.values()):
+                if app.napping:
+                    self.thaw(app, "unsure")
+                app.reason = "unsure"
+        if first:
+            log("couldn't read the desktop from Hyprland; woke what napped until it answers again")
 
     def _refresh_windows(self):
         clients = self.hypr.json("clients")
@@ -2096,6 +2151,12 @@ class Napd:
                     if app.napping:
                         self.thaw(app, "paused" if self.cfg["enabled"] else "off")
                     app.reason = "paused" if self.cfg["enabled"] else "off"
+                return
+            if not self.view_ok:
+                for app in list(self.apps.values()):
+                    if app.napping:
+                        self.thaw(app, "unsure")
+                    app.reason = "unsure"
                 return
             hidden = [a for a in self.apps.values() if not a.visible]
             signals = self.gather_signals(hidden)
@@ -2419,13 +2480,22 @@ class Napd:
             if name in ("workspace", "workspacev2", "focusedmon", "focusedmonv2", "activespecial",
                         "activespecialv2", "movewindow", "movewindowv2", "pin", "moveworkspace",
                         "moveworkspacev2", "activewindowv2"):
-                # Wake whatever just came on screen from here, without
-                # waiting for the main loop (which may be mid-breath).
-                try:
-                    self.refresh_windows()
-                except Exception as exc:  # never let the event thread die
-                    log("refresh failed:", exc)
+                # Wake whatever just came on screen without waiting for the
+                # main loop (which may be mid-breath). The refresher thread
+                # does it, so a burst of events is one snapshot, not many.
+                self.event_refresh.set()
             self.dirty.set()
+
+    def refresh_on_events(self):
+        while not self.stop.is_set():
+            if not self.event_refresh.wait(1.0):
+                continue
+            self.event_refresh.clear()
+            try:
+                self.refresh_windows()
+            except Exception as exc:  # never let this thread die
+                log("refresh failed:", exc)
+            self.stop.wait(EVENT_REFRESH_GAP)
 
     def watch_clipboard(self):
         """Marks the unit that owns the clipboard: the app focused when it changed."""
@@ -2891,6 +2961,7 @@ class Napd:
             threading.Thread(target=self.serve_control, daemon=True),
             threading.Thread(target=self.watch_clipboard, daemon=True),
             threading.Thread(target=self.watch_audio, daemon=True),
+            threading.Thread(target=self.refresh_on_events, daemon=True),
         ]
         self.start_idle_watcher()
         for t in threads:
@@ -2914,7 +2985,7 @@ class Napd:
                     elif now - last_good > 30:
                         log("lost Hyprland; exiting so the service starts again with the new session")
                         return 1
-                    last_refresh = now
+                    last_refresh = now if self.view_ok else now - refresh_every + 0.5
                 if self.force_eval or now - self.last_eval >= EVAL_EVERY:
                     self.force_eval = False
                     self.last_eval = now
@@ -2958,7 +3029,8 @@ class Napd:
 
 def thaw_recorded(argv=(), cg=None):
     """Last-resort thaw from the record file; the unit's ExecStopPost runs it
-    (exit 0 always, so the unit can stop). With --report, as `nap recover`
+    (exit 1 when a frozen app's thaw is unresolved, so the unit shows as
+    failed; the record stays for `nap recover` and the next start). With --report, as `nap recover`
     runs it, the report is printed as JSON on stdout and the exit code says
     how it went: 0 settled, 2 something still needs attention, 4 the
     result is unknown (no report could be made or saved)."""
@@ -2976,7 +3048,14 @@ def thaw_recorded(argv=(), cg=None):
         log("cannot save the recovery report:", exc)
         report["saveError"] = str(exc)
     if "--report" not in flags:
-        return 0
+        # As ExecStopPost: fail the unit when a thaw is unresolved, so
+        # `systemctl --user status` shows it instead of a clean stop. Lines
+        # that name no app freeze nothing and don't count.
+        unresolved = report.get("unknown") or report.get("error") or any(
+            item.get("kind") != "unreadable" for item in report.get("items") or [])
+        if unresolved:
+            log("recovery left something unresolved; run: nap recover")
+        return 1 if unresolved else 0
     print(json.dumps(report))
     if report.get("unknown") or not report.get("loaded"):
         return 4

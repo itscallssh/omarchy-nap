@@ -320,12 +320,34 @@ def recover(legacy=False, drop_unreadable=False):
 
 
 def uninstall():
-    systemctl("disable", "--now", UNIT_NAME)
+    """Stops the service, then proves nothing it froze is left frozen before
+    the unit (and with it the automatic recovery) is removed. When stopping
+    fails or recovery is unresolved, the unit stays and nothing is removed."""
+    loaded = subprocess.run(["systemctl", "--user", "cat", UNIT_NAME], capture_output=True,
+                            check=False).returncode == 0
+    if loaded and systemctl("stop", UNIT_NAME) != 0:
+        print("nap: couldn't stop " + UNIT_NAME + "; nothing was removed. "
+              "Check: systemctl --user status " + UNIT_NAME, file=sys.stderr)
+        return 1
+    for _ in range(50):
+        if send({"cmd": "status"}) is None:
+            break
+        time.sleep(0.1)
+    else:
+        print("nap: napd still answers after the stop; nothing was removed.", file=sys.stderr)
+        return 1
+    rc = recover()
+    if rc != 0:
+        print("nap: the service stays installed, so it keeps recovering on every start. "
+              "Fix what is listed (nap recover), then run nap uninstall again.", file=sys.stderr)
+        return rc
+    systemctl("disable", UNIT_NAME)
     try:
         os.unlink(UNIT_PATH)
     except FileNotFoundError:
         pass
     systemctl("daemon-reload")
+    systemctl("reset-failed", UNIT_NAME)
     try:
         with open(STATE_PATH, "w") as fh:
             fh.write('{"running": false}')

@@ -25,7 +25,7 @@ var REASONS = {
   downloads: true, clipboard: true, serving: true, woken: true, protected: true, empty: true,
   error: true, paused: true, off: true,
   // Terminals and editors (bin/terminals.py)
-  terminal: true, agent: true, job: true, build: true, busy: true, shared: true, split: true
+  terminal: true, agent: true, job: true, build: true, busy: true, shared: true, split: true, unsure: true
 }
 
 var AWAY_WHY = { locked: true, screensaver: true, displayOff: true, idle: true }

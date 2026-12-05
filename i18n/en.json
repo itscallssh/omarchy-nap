@@ -127,6 +127,7 @@
   "reason.build": "Building or running a task",
   "reason.busy": "Busy",
   "reason.split": "Its tabs run in a unit with other programs",
+  "reason.unsure": "Awake while Nap can't see your screen",
   "reason.shared": "Shared with another terminal",
   "row.holder": "%1 · %2",
   "row.dozing": "Dozing · %1 · checks every second",

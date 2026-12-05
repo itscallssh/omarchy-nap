@@ -77,6 +77,7 @@ class Base(unittest.TestCase):
         d.frozen_by_us = {}
         d.apps = {}
         d.lock = __import__("threading").RLock()
+        d.view_ok = True  # as after a good desktop snapshot
         app = napd.App(UNIT, self.cg.ident(UNIT))
         app.classes = ["Spin"]
         d.apps[UNIT] = app
