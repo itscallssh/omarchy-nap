@@ -51,9 +51,14 @@ class Uninstall(unittest.TestCase):
             fh.write("[Service]\n")
         self.addCleanup(lambda: os.path.exists(self.cli.UNIT_PATH) and os.unlink(self.cli.UNIT_PATH))
         self.calls = []
+        self.state = "ActiveState=inactive\nMainPID=0\n"
+        self.show_rc = 0
         self.cli.subprocess = types.SimpleNamespace(
-            run=lambda *a, **k: types.SimpleNamespace(returncode=0), PIPE=None)
+            run=lambda *a, **k: types.SimpleNamespace(returncode=self.show_rc, stdout=self.state),
+            SubprocessError=Exception)
+        self.cli.napd_pids = lambda: []
         self.cli.send = lambda msg: None
+        self.cli.time = types.SimpleNamespace(sleep=lambda s: None)
 
     def fake_systemctl(self, stop_rc=0):
         def systemctl(*args):
@@ -61,12 +66,41 @@ class Uninstall(unittest.TestCase):
             return stop_rc if args[0] == "stop" else 0
         self.cli.systemctl = systemctl
 
-    def test_failed_stop_removes_nothing(self):
+    def test_still_active_removes_nothing(self):
         self.fake_systemctl(stop_rc=1)
-        self.cli.recover = lambda: self.fail("recovery must not run on a failed stop")
+        self.state = "ActiveState=deactivating\nMainPID=4242\n"
+        self.cli.recover = lambda: self.fail("recovery must not run while systemd has a live instance")
         self.assertEqual(self.cli.uninstall(), 1)
         self.assertTrue(os.path.exists(self.cli.UNIT_PATH))
         self.assertNotIn(("disable", self.cli.UNIT_NAME), self.calls)
+
+    def test_stop_is_asked_even_when_the_unit_file_is_gone(self):
+        self.fake_systemctl()
+        self.cli.recover = lambda: 0
+        os.unlink(self.cli.UNIT_PATH)
+        self.assertEqual(self.cli.uninstall(), 0)
+        self.assertIn(("stop", self.cli.UNIT_NAME), self.calls)
+
+    def test_inactive_with_a_main_pid_is_not_stopped(self):
+        self.fake_systemctl()
+        self.state = "ActiveState=inactive\nMainPID=4242\n"
+        self.cli.recover = lambda: self.fail("recovery must not run")
+        self.assertEqual(self.cli.uninstall(), 1)
+        self.assertTrue(os.path.exists(self.cli.UNIT_PATH))
+
+    def test_systemd_unreachable_removes_nothing(self):
+        self.fake_systemctl()
+        self.show_rc = 1
+        self.cli.recover = lambda: self.fail("recovery must not run without systemd's word")
+        self.assertEqual(self.cli.uninstall(), 1)
+        self.assertTrue(os.path.exists(self.cli.UNIT_PATH))
+
+    def test_stray_napd_process_removes_nothing(self):
+        self.fake_systemctl()
+        self.cli.napd_pids = lambda: [4242]
+        self.cli.recover = lambda: self.fail("recovery must not run while a napd runs")
+        self.assertEqual(self.cli.uninstall(), 1)
+        self.assertTrue(os.path.exists(self.cli.UNIT_PATH))
 
     def test_unresolved_recovery_keeps_the_unit(self):
         self.fake_systemctl()
@@ -88,13 +122,20 @@ class Uninstall(unittest.TestCase):
         self.assertFalse(os.path.exists(self.cli.UNIT_PATH))
         self.assertIn(("disable", self.cli.UNIT_NAME), self.calls)
 
-    def test_napd_still_answering_removes_nothing(self):
-        self.fake_systemctl()
-        self.cli.send = lambda msg: {"ok": True}
-        self.cli.time = types.SimpleNamespace(sleep=lambda s: None)
-        self.cli.recover = lambda: self.fail("recovery must not run while napd answers")
-        self.assertEqual(self.cli.uninstall(), 1)
-        self.assertTrue(os.path.exists(self.cli.UNIT_PATH))
+    def test_napd_pids_ignores_recovery_mode(self):
+        cli = load_cli()
+        child = __import__("subprocess").Popen([sys.executable, "-c", "import time; time.sleep(30)",
+                                                "/x/napd.py"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        rec = __import__("subprocess").Popen([sys.executable, "-c", "import time; time.sleep(30)",
+                                              "/x/napd.py", "--thaw-recorded"])
+        self.addCleanup(rec.wait)
+        self.addCleanup(rec.kill)
+        time.sleep(0.2)
+        pids = cli.napd_pids()
+        self.assertIn(child.pid, pids)
+        self.assertNotIn(rec.pid, pids)
 
 
 class StopPostExit(unittest.TestCase):

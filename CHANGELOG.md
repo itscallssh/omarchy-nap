@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.4
+
+- **Uninstall waits for systemd's word.** `nap uninstall` always asks systemd to stop the service (even when the unit file is gone), then goes on only once `systemctl --user show` reports it inactive or failed with no main process, and no napd process is left in the session. A silent control socket no longer counts as stopped. If systemd can't confirm it, nothing is recovered or removed.
+
 ## 1.5.3
 
 - **`nap uninstall` never removes the safety net early.** It stops the service and checks the stop worked, waits until napd is gone, then runs the same recovery as `nap recover`. The unit (and its automatic thaw on every start) is removed only when that recovery proves nothing Nap froze is left frozen. Otherwise nothing is removed and it says what still needs attention.

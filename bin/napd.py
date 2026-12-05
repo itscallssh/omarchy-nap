@@ -38,7 +38,7 @@ import away  # noqa: E402
 import energy  # noqa: E402
 import terminals  # noqa: E402
 
-VERSION = "1.5.3"
+VERSION = "1.5.4"
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "omarchy", "nap")

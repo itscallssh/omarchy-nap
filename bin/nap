@@ -319,22 +319,62 @@ def recover(legacy=False, drop_unreadable=False):
     return 0
 
 
+def unit_state():
+    """systemd's own word on the service: (ActiveState, MainPID), or None
+    when systemd can't be asked."""
+    try:
+        out = subprocess.run(["systemctl", "--user", "show", "-p", "ActiveState", "-p", "MainPID",
+                              UNIT_NAME], capture_output=True, text=True, check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    props = dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
+    if "ActiveState" not in props:
+        return None
+    try:
+        pid = int(props.get("MainPID") or 0)
+    except ValueError:
+        return None
+    return props["ActiveState"], pid
+
+
+def napd_pids():
+    """Any napd still running in this session, outside systemd's view too
+    (its recovery mode, --thaw-recorded, freezes nothing and is ignored)."""
+    pids = []
+    me = os.getpid()
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == me:
+            continue
+        try:
+            with open("/proc/%s/cmdline" % name, "rb") as fh:
+                argv = fh.read().split(b"\0")
+            if os.stat("/proc/" + name).st_uid != os.getuid():
+                continue
+        except OSError:
+            continue
+        if any(a.endswith(b"napd.py") for a in argv) and b"--thaw-recorded" not in argv:
+            pids.append(int(name))
+    return pids
+
+
 def uninstall():
     """Stops the service, then proves nothing it froze is left frozen before
-    the unit (and with it the automatic recovery) is removed. When stopping
-    fails or recovery is unresolved, the unit stays and nothing is removed."""
-    loaded = subprocess.run(["systemctl", "--user", "cat", UNIT_NAME], capture_output=True,
-                            check=False).returncode == 0
-    if loaded and systemctl("stop", UNIT_NAME) != 0:
-        print("nap: couldn't stop " + UNIT_NAME + "; nothing was removed. "
-              "Check: systemctl --user status " + UNIT_NAME, file=sys.stderr)
-        return 1
+    the unit (and with it the automatic recovery) is removed. systemd itself
+    must confirm the service is stopped and no napd process may be left;
+    otherwise, or when recovery is unresolved, nothing is removed."""
+    systemctl("stop", UNIT_NAME)  # always asked; a unit that isn't loaded is fine
+    stopped = False
     for _ in range(50):
-        if send({"cmd": "status"}) is None:
+        state = unit_state()
+        if state is not None and state[0] in ("inactive", "failed") and state[1] == 0 and not napd_pids():
+            stopped = True
             break
         time.sleep(0.1)
-    else:
-        print("nap: napd still answers after the stop; nothing was removed.", file=sys.stderr)
+    if not stopped:
+        print("nap: systemd doesn't confirm " + UNIT_NAME + " is stopped (or a napd is still running); "
+              "nothing was removed. Check: systemctl --user status " + UNIT_NAME, file=sys.stderr)
         return 1
     rc = recover()
     if rc != 0:
